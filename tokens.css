@@ -1,0 +1,46 @@
+:root {
+  color-scheme: dark;
+
+  /* type ------------------------------------------------------------- */
+  --font-display: "Boska", "Iowan Old Style", Georgia, serif;
+  --font-body: "Plex Sans", "IBM Plex Sans", ui-sans-serif, system-ui, sans-serif;
+  --text-micro: 0.75rem;
+  --text-sm: 0.8125rem;
+  --text-md: 0.9375rem;
+  --text-lead: clamp(1rem, 0.4vw + 0.9rem, 1.1875rem);
+  --text-display: clamp(2.5rem, 3.2vw + 1rem, 4.25rem);
+  --tracking-display: -0.03em;
+  --display-weight: 500;
+
+  /* space ------------------------------------------------------------ */
+  --space-2xs: 4px;
+  --space-xs: 8px;
+  --space-sm: 12px;
+  --space-md: 16px;
+  --space-lg: 24px;
+  --space-xl: 40px;
+  --space-2xl: 64px;
+  --gutter: 48px;
+  --gutter-sm: 20px;
+  --rail: clamp(300px, 27vw, 400px);
+
+  /* the plate: a glacial field, cool ink so the fox's copper is the only warm thing */
+  --color-field: oklch(14% 0.018 265);
+  --color-field-2: oklch(19% 0.022 265);
+  --color-snow: oklch(97% 0.008 250);
+  --color-frost: oklch(87% 0.022 250);
+  --color-muted: oklch(72% 0.02 255);
+  --color-ice: oklch(85% 0.07 235);
+  --color-ice-ink: oklch(18% 0.03 265);
+  --color-rule: oklch(97% 0.02 250 / 0.16);
+  --color-rule-strong: oklch(97% 0.02 250 / 0.3);
+  --color-alert: oklch(80% 0.14 30);
+
+  /* motion ----------------------------------------------------------- */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 120ms;
+  --dur-med: 260ms;
+
+  --radius-plate: 2px;
+  --radius-pill: 999px;
+}
