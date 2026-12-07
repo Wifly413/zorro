@@ -5,3 +5,6 @@ Desktop.ini
 
 # design-tool working captures
 .impeccable/
+
+# archivo basura accidental (nombre reservado en Windows)
+CON
