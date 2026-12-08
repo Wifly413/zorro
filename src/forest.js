@@ -1,5 +1,7 @@
 import { GeoBuilder, VoxelSet, FACE_DEFS, rgb, mix, shade, smoothstep, fbm2, noise2, hash2 } from './voxel.js';
 
+/** @typedef {import('./voxel.js').Triple} Triple */
+
 const CELL = 0.16;
 const HALF = 11.2;
 const N = Math.round((HALF * 2) / CELL);
@@ -14,12 +16,19 @@ const BARK = 0x3a2a24;
 const BIRCH = 0xe4ded1;
 const BIRCH_DARK = 0x2a2724;
 
-function face(b, f, x0, x1, y0, y1, z0, z1, col) {
-  const d = FACE_DEFS[f];
-  const pts = d.v.map((u) => [u[0] > 0 ? x1 : x0, u[1] > 0 ? y1 : y0, u[2] > 0 ? z1 : z0]);
-  b.quad(pts, d.n, col);
+/**
+ * @param {GeoBuilder} builder @param {number} f @param {number} x0 @param {number} x1
+ * @param {number} y0 @param {number} y1 @param {number} z0 @param {number} z1 @param {Triple} col
+ */
+function face(builder, f, x0, x1, y0, y1, z0, z1, col) {
+  const { n, v } = FACE_DEFS[f];
+  /** @param {Triple} u @returns {Triple} */
+  const corner = (u) => [u[0] > 0 ? x1 : x0, u[1] > 0 ? y1 : y0, u[2] > 0 ? z1 : z0];
+  const [a, b, c, d] = v;
+  builder.quad([corner(a), corner(b), corner(c), corner(d)], n, col);
 }
 
+/** @param {number} x @param {number} z */
 function rawHeight(x, z) {
   const r = Math.hypot(x, z);
   let h = 0.62 * fbm2(x * 0.083 + 3.1, z * 0.083 + 7.7, 3);
@@ -40,6 +49,7 @@ const TRAIL = [
   [2.7, -4.8],
 ];
 
+/** @param {number} x @param {number} z */
 function trailDepth(x, z) {
   let best = 1e9;
   let bestS = 0;
@@ -92,6 +102,7 @@ export function buildTerrain() {
   }
 
   const b = new GeoBuilder();
+  /** @param {number} i @param {number} j */
   const at = (i, j) => {
     if (i < 0 || j < 0 || i >= N || j >= N) return null;
     return H[j * N + i];
@@ -135,6 +146,7 @@ export function buildTerrain() {
     }
   }
 
+  /** @param {number} x @param {number} z */
   const heightAt = (x, z) => {
     const i = Math.round((x + HALF) / CELL - 0.5);
     const j = Math.round((z + HALF) / CELL - 0.5);
@@ -142,16 +154,19 @@ export function buildTerrain() {
     return H[j * N + i];
   };
 
-  return { geometry: b.build(), heightAt: heightAt, cell: CELL, half: HALF };
+  return { geometry: b.build(), heightAt };
 }
 
 // ---- trees ---------------------------------------------------------------
+/** @param {VoxelSet} set @param {number} height @param {number} seed @param {number} lean */
 function addPine(set, height, seed, lean) {
+  /** @param {number} i */
   const rn = (i) => hash2(seed * 7 + i, 13);
   const canopyStart = Math.round(height * 0.2);
   const maxR = 2.7 + rn(1) * 1.7;
   const top = height;
   const bend = lean || 0;
+  /** @param {number} t */
   const driftAt = (t) => Math.round(bend * Math.pow(t, 1.5) * 5);
 
   for (let y = 0; y <= top; y++) {
@@ -177,10 +192,7 @@ function addPine(set, height, seed, lean) {
   }
 
   // snow load: any canopy cell with open sky above gets capped
-  const list = [];
-  for (const v of set.m.values()) list.push([v.x, v.y, v.z]);
-  for (let i = 0; i < list.length; i++) {
-    const p = list[i];
+  for (const p of set.positions()) {
     if (p[1] < canopyStart) continue;
     if (set.has(p[0], p[1] + 1, p[2])) continue;
     if (hash2(p[0] * 13 + p[1], p[2] * 7 + seed) > 0.58 + 0.26 * hash2(seed, 99)) {
@@ -189,6 +201,7 @@ function addPine(set, height, seed, lean) {
   }
 }
 
+/** @param {VoxelSet} set @param {number} height @param {number} seed */
 function addBirch(set, height, seed) {
   const trunkW = hash2(seed, 3) > 0.55 ? 1 : 0;
   for (let y = 0; y <= height; y++) {
@@ -216,6 +229,7 @@ function addBirch(set, height, seed) {
   }
 }
 
+/** @param {VoxelSet} set @param {number} len @param {number} r @param {number} seed */
 function addLog(set, len, r, seed) {
   for (let x = -len; x <= len; x++) {
     const k = 1 - 0.35 * Math.pow(Math.abs(x) / len, 1.4);
@@ -230,21 +244,20 @@ function addLog(set, len, r, seed) {
       }
     }
   }
-  const list = [];
-  for (const v of set.m.values()) list.push([v.x, v.y, v.z]);
-  for (let i = 0; i < list.length; i++) {
-    const p = list[i];
+  for (const p of set.positions()) {
     if (set.has(p[0], p[1] + 1, p[2])) continue;
     if (hash2(p[0] * 17 + seed, p[2] * 11) > 0.3) set.set(p[0], p[1] + 1, p[2], rgb(0xe7eefc));
   }
 }
 
+/** @param {Pick<ReturnType<typeof buildTerrain>, 'heightAt'>} terrain @param {{ x: number, z: number }} foxSpot */
 export function buildForestProps(terrain, foxSpot) {
   const builder = new GeoBuilder();
   const trees = [];
-  const rnd = (a, b) => hash2(a, b);
+  const rnd = hash2;
 
   const CAM_AZ = -1.22;
+  /** @param {number} a */
   const angDiff = (a) => {
     let d = a - CAM_AZ;
     while (d > Math.PI) d -= Math.PI * 2;
@@ -313,5 +326,5 @@ export function buildForestProps(terrain, foxSpot) {
   }
 
 
-  return { geometry: builder.build(), trees: trees };
+  return builder.build();
 }

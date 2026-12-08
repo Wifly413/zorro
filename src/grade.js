@@ -81,6 +81,7 @@ const COMPOSITE = `
   }
 `;
 
+/** @param {THREE.WebGLRenderer} renderer */
 export function createGrade(renderer) {
   const opts = {
     minFilter: THREE.LinearFilter,
@@ -90,7 +91,8 @@ export function createGrade(renderer) {
     depthBuffer: false,
     stencilBuffer: false,
   };
-  const mk = (depth) => new THREE.WebGLRenderTarget(1, 1, { ...opts, depthBuffer: !!depth });
+  /** @param {boolean} depthBuffer */
+  const mk = (depthBuffer) => new THREE.WebGLRenderTarget(1, 1, { ...opts, depthBuffer });
   const sceneRT = mk(true);
   const brightRT = mk(false);
   const tmp1 = mk(false);
@@ -98,11 +100,7 @@ export function createGrade(renderer) {
   const tmp2 = mk(false);
   const wideRT = mk(false);
 
-  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.MeshBasicMaterial());
-  const quadScene = new THREE.Scene();
-  quadScene.add(quad);
-  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-
+  /** @param {string} fragmentShader @param {Record<string, THREE.IUniform<THREE.Texture | THREE.Vector2 | number | null>>} uniforms */
   const material = (fragmentShader, uniforms) => new THREE.ShaderMaterial({
     vertexShader: VERT,
     fragmentShader,
@@ -111,15 +109,15 @@ export function createGrade(renderer) {
     depthWrite: false,
     toneMapped: false,
   });
-  const brightMat = material(BRIGHT, {
-    tSrc: { value: null },
+  const brightUniforms = {
+    tSrc: { value: /** @type {THREE.Texture | null} */ (null) },
     uThreshold: { value: 0.62 },
-  });
-  const blurMat = material(BLUR, {
-    tSrc: { value: null },
+  };
+  const blurUniforms = {
+    tSrc: { value: /** @type {THREE.Texture | null} */ (null) },
     uStep: { value: new THREE.Vector2() },
-  });
-  const compMat = material(COMPOSITE, {
+  };
+  const compUniforms = {
     tScene: { value: sceneRT.texture },
     tTight: { value: tightRT.texture },
     tWide: { value: wideRT.texture },
@@ -127,17 +125,27 @@ export function createGrade(renderer) {
     uBloom: { value: 0.40 },
     uSun: { value: new THREE.Vector2(0.5, 0.85) },
     uRays: { value: 0.85 },
-  });
+  };
+  const brightMat = material(BRIGHT, brightUniforms);
+  const blurMat = material(BLUR, blurUniforms);
+  const compMat = material(COMPOSITE, compUniforms);
+
+  const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), brightMat);
+  const quadScene = new THREE.Scene();
+  quadScene.add(quad);
+  const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
   let W = 1;
   let H = 1;
 
+  /** @param {THREE.ShaderMaterial} mat @param {THREE.WebGLRenderTarget | null} target */
   function pass(mat, target) {
     quad.material = mat;
     renderer.setRenderTarget(target);
     renderer.render(quadScene, quadCam);
   }
 
+  /** @param {number} w @param {number} h */
   function setSize(w, h) {
     W = Math.max(1, Math.floor(w));
     H = Math.max(1, Math.floor(h));
@@ -145,35 +153,37 @@ export function createGrade(renderer) {
     const bh = Math.max(1, Math.floor(H / 4));
     sceneRT.setSize(W, H);
     for (const rt of [brightRT, tmp1, tightRT, tmp2, wideRT]) rt.setSize(bw, bh);
-    compMat.uniforms.uRes.value.set(W, H);
+    compUniforms.uRes.value.set(W, H);
   }
 
+  /** @param {THREE.Scene} scene @param {THREE.Camera} camera */
   function render(scene, camera) {
     renderer.setRenderTarget(sceneRT);
     renderer.render(scene, camera);
 
-    brightMat.uniforms.tSrc.value = sceneRT.texture;
+    brightUniforms.tSrc.value = sceneRT.texture;
     pass(brightMat, brightRT);
 
-    blurMat.uniforms.tSrc.value = brightRT.texture;
-    blurMat.uniforms.uStep.value.set(1 / (W / 4), 0);
+    blurUniforms.tSrc.value = brightRT.texture;
+    blurUniforms.uStep.value.set(1 / (W / 4), 0);
     pass(blurMat, tmp1);
-    blurMat.uniforms.tSrc.value = tmp1.texture;
-    blurMat.uniforms.uStep.value.set(0, 1 / (H / 4));
+    blurUniforms.tSrc.value = tmp1.texture;
+    blurUniforms.uStep.value.set(0, 1 / (H / 4));
     pass(blurMat, tightRT);
 
-    blurMat.uniforms.tSrc.value = brightRT.texture;
-    blurMat.uniforms.uStep.value.set(3 / (W / 4), 0);
+    blurUniforms.tSrc.value = brightRT.texture;
+    blurUniforms.uStep.value.set(3 / (W / 4), 0);
     pass(blurMat, tmp2);
-    blurMat.uniforms.tSrc.value = tmp2.texture;
-    blurMat.uniforms.uStep.value.set(0, 3 / (H / 4));
+    blurUniforms.tSrc.value = tmp2.texture;
+    blurUniforms.uStep.value.set(0, 3 / (H / 4));
     pass(blurMat, wideRT);
 
     pass(compMat, null);
   }
 
+  /** @param {number} x @param {number} y */
   function setSun(x, y) {
-    compMat.uniforms.uSun.value.set(x, y);
+    compUniforms.uSun.value.set(x, y);
   }
 
   return { setSize, setSun, render };

@@ -1,31 +1,38 @@
 import * as THREE from 'three';
 
+/** @typedef {readonly [number, number, number]} Triple */
+/** @typedef {readonly [Triple, Triple, Triple, Triple]} Quad */
+/** @typedef {{ size: number, ox?: number, oy?: number, oz?: number, rotY?: number, group?: number, ao?: number }} FlushOptions */
+
 // Face order: +X, -X, +Y, -Y, +Z, -Z
+/** @type {readonly { n: Triple, v: Quad, tint: number }[]} */
 export const FACE_DEFS = [
-  { n: [1, 0, 0], v: [[1, -1, 1], [1, -1, -1], [1, 1, -1], [1, 1, 1]] },
-  { n: [-1, 0, 0], v: [[-1, -1, -1], [-1, -1, 1], [-1, 1, 1], [-1, 1, -1]] },
-  { n: [0, 1, 0], v: [[-1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, 1, -1]] },
-  { n: [0, -1, 0], v: [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]] },
-  { n: [0, 0, 1], v: [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]] },
-  { n: [0, 0, -1], v: [[1, -1, -1], [-1, -1, -1], [-1, 1, -1], [1, 1, -1]] },
+  { n: [1, 0, 0], v: [[1, -1, 1], [1, -1, -1], [1, 1, -1], [1, 1, 1]], tint: 0.93 },
+  { n: [-1, 0, 0], v: [[-1, -1, -1], [-1, -1, 1], [-1, 1, 1], [-1, 1, -1]], tint: 0.77 },
+  { n: [0, 1, 0], v: [[-1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, 1, -1]], tint: 1.0 },
+  { n: [0, -1, 0], v: [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]], tint: 0.54 },
+  { n: [0, 0, 1], v: [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], tint: 0.87 },
+  { n: [0, 0, -1], v: [[1, -1, -1], [-1, -1, -1], [-1, 1, -1], [1, 1, -1]], tint: 0.71 },
 ];
 
-const FACE_TINT = [0.93, 0.77, 1.0, 0.54, 0.87, 0.71];
-
-const _cache = new Map();
+/** @type {Map<number, Triple>} */
+const colorCache = new Map();
+/** @param {number} c */
 function s2l(c) {
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
 }
 
+/** @param {number} hex */
 export function rgb(hex) {
-  let v = _cache.get(hex);
+  let v = colorCache.get(hex);
   if (!v) {
     v = [s2l(((hex >> 16) & 255) / 255), s2l(((hex >> 8) & 255) / 255), s2l((hex & 255) / 255)];
-    _cache.set(hex, v);
+    colorCache.set(hex, v);
   }
   return v;
 }
 
+/** @param {number} hexA @param {number} hexB @param {number} t @returns {Triple} */
 export function mix(hexA, hexB, t) {
   const a = rgb(hexA);
   const b = rgb(hexB);
@@ -33,14 +40,17 @@ export function mix(hexA, hexB, t) {
   return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 }
 
+/** @param {Triple} col @param {number} f @returns {Triple} */
 export function shade(col, f) {
   return [col[0] * f, col[1] * f, col[2] * f];
 }
 
+/** @param {number} v */
 export function clamp01(v) {
   return v < 0 ? 0 : v > 1 ? 1 : v;
 }
 
+/** @param {number} a @param {number} b @param {number} x */
 export function smoothstep(a, b, x) {
   const t = clamp01((x - a) / (b - a));
   return t * t * (3 - 2 * t);
@@ -49,6 +59,7 @@ export function smoothstep(a, b, x) {
 // ---------------------------------------------------------------------------
 // Deterministic value noise
 // ---------------------------------------------------------------------------
+/** @param {number} x @param {number} y */
 export function hash2(x, y) {
   let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -56,6 +67,7 @@ export function hash2(x, y) {
   return (h >>> 0) / 4294967296;
 }
 
+/** @param {number} x @param {number} y */
 export function noise2(x, y) {
   const xi = Math.floor(x);
   const yi = Math.floor(y);
@@ -70,6 +82,7 @@ export function noise2(x, y) {
   return (a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v;
 }
 
+/** @param {number} x @param {number} y @param {number} [oct] */
 export function fbm2(x, y, oct) {
   const n = oct || 3;
   let sum = 0;
@@ -87,32 +100,30 @@ export function fbm2(x, y, oct) {
 // Geometry accumulator: emits triangles straight into flat arrays.
 // ---------------------------------------------------------------------------
 export class GeoBuilder {
-  constructor() {
-    this.p = [];
-    this.n = [];
-    this.c = [];
-  }
+  /** @type {number[]} */
+  #positions = [];
+  /** @type {number[]} */
+  #normals = [];
+  /** @type {number[]} */
+  #colors = [];
 
-  quad(pts, nrm, col) {
-    const a = pts[0];
-    const b = pts[1];
-    const c = pts[2];
-    const d = pts[3];
-    this.p.push(
+  /** @param {Quad} points @param {Triple} nrm @param {Triple} col */
+  quad([a, b, c, d], nrm, col) {
+    this.#positions.push(
       a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2],
       a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2]
     );
     for (let i = 0; i < 6; i++) {
-      this.n.push(nrm[0], nrm[1], nrm[2]);
-      this.c.push(col[0], col[1], col[2]);
+      this.#normals.push(nrm[0], nrm[1], nrm[2]);
+      this.#colors.push(col[0], col[1], col[2]);
     }
   }
 
   build() {
     const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(this.p, 3));
-    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.n, 3));
-    g.setAttribute('color', new THREE.Float32BufferAttribute(this.c, 3));
+    g.setAttribute('position', new THREE.Float32BufferAttribute(this.#positions, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(this.#normals, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(this.#colors, 3));
     g.computeBoundingSphere();
     g.computeBoundingBox();
     return g;
@@ -123,70 +134,67 @@ export class GeoBuilder {
 // Sparse voxel volume with face culling and baked neighbour occlusion
 // ---------------------------------------------------------------------------
 export class VoxelSet {
-  constructor() {
-    this.m = new Map();
-  }
+  /** @type {Map<number, { x: number, y: number, z: number, c: Triple, g: number }>} */
+  #voxels = new Map();
 
-  static key(x, y, z) {
+  /** @param {number} x @param {number} y @param {number} z */
+  static #key(x, y, z) {
     return ((x + 512) * 1024 + (y + 512)) * 1024 + (z + 512);
   }
 
-  set(x, y, z, col, group) {
-    this.m.set(VoxelSet.key(x, y, z), { x: x, y: y, z: z, c: col, g: group || 0 });
+  /** @param {number} x @param {number} y @param {number} z @param {Triple} col */
+  set(x, y, z, col, group = 0) {
+    this.#voxels.set(VoxelSet.#key(x, y, z), { x, y, z, c: col, g: group });
   }
 
+  /** @param {number} x @param {number} y @param {number} z */
   has(x, y, z) {
-    return this.m.has(VoxelSet.key(x, y, z));
+    return this.#voxels.has(VoxelSet.#key(x, y, z));
   }
 
-  get size() {
-    return this.m.size;
+  /** @returns {Triple[]} A snapshot for passes that write back into the set. */
+  positions() {
+    return Array.from(this.#voxels.values(), ({ x, y, z }) => [x, y, z]);
   }
 
-  flush(builder, opts) {
-    const o = opts || {};
-    const size = o.size;
-    const ox = o.ox || 0;
-    const oy = o.oy || 0;
-    const oz = o.oz || 0;
-    const rotY = o.rotY || 0;
-    const group = o.group === undefined ? -1 : o.group;
-    const aoK = o.ao === undefined ? 0.065 : o.ao;
+  /** @param {GeoBuilder} builder @param {FlushOptions} options */
+  flush(builder, { size, ox = 0, oy = 0, oz = 0, rotY = 0, group, ao = 0.065 }) {
+    if (!Number.isFinite(size) || size <= 0) throw new RangeError('Voxel size must be a positive finite number.');
     const cos = Math.cos(rotY);
     const sin = Math.sin(rotY);
     const hs = size * 0.5;
 
-    const near = [0, 0, 0, 0, 0, 0];
-    for (const v of this.m.values()) {
-      if (group >= 0 && v.g !== group) continue;
+    const near = FACE_DEFS.map(() => false);
+    for (const v of this.#voxels.values()) {
+      if (group !== undefined && v.g !== group) continue;
       let occ = 0;
-      for (let d = 0; d < 6; d++) {
+      for (let d = 0; d < FACE_DEFS.length; d++) {
         const n = FACE_DEFS[d].n;
         const s = this.has(v.x + n[0], v.y + n[1], v.z + n[2]);
         near[d] = s;
         if (s) occ++;
       }
-      const k = Math.max(0.46, 1 - aoK * occ);
+      const k = Math.max(0.46, 1 - ao * occ);
       const lx = v.x * size;
       const lz = v.z * size;
       const px = ox + lx * cos - lz * sin;
       const py = oy + v.y * size;
       const pz = oz + lx * sin + lz * cos;
-      for (let f = 0; f < 6; f++) {
+      for (let f = 0; f < FACE_DEFS.length; f++) {
         if (near[f]) continue;
         const def = FACE_DEFS[f];
-        const t = FACE_TINT[f] * k;
-        const col = [v.c[0] * t, v.c[1] * t, v.c[2] * t];
-        const pts = [];
-        for (let i = 0; i < 4; i++) {
+        const col = shade(v.c, def.tint * k);
+        /** @type {[Triple, Triple, Triple, Triple]} */
+        const pts = [...def.v];
+        for (let i = 0; i < pts.length; i++) {
           const u = def.v[i];
           const ax = u[0] * hs;
           const az = u[2] * hs;
-          pts.push([
+          pts[i] = [
             px + ax * cos - az * sin,
             py + u[1] * hs,
             pz + ax * sin + az * cos,
-          ]);
+          ];
         }
         let nrm = def.n;
         if (rotY !== 0) {

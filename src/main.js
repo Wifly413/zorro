@@ -3,8 +3,8 @@ import { buildFox } from './fox.js';
 import { buildTerrain, buildForestProps } from './forest.js';
 import { rgb, clamp01 } from './voxel.js';
 import { createGrade } from './grade.js';
+import { Orbit } from './orbit.js';
 
-const canvas = document.getElementById('scene');
 const html = document.documentElement;
 const statusEl = document.getElementById('status');
 const fallbackEl = document.getElementById('fallback');
@@ -15,6 +15,7 @@ const datumEl = document.getElementById('datum');
 const smallScreen = window.matchMedia('(max-width: 60rem)');
 
 // the plate fails honestly: a WebGL refusal becomes a panel, never a black rectangle
+/** @param {'no-context' | 'lost'} reason */
 function failScene(reason) {
   html.classList.add('is-failed');
   if (statusEl) statusEl.hidden = true;
@@ -24,10 +25,18 @@ function failScene(reason) {
       fallbackFix.textContent = 'The graphics context was lost. Reloading the page brings the scene back.';
     }
   }
-  if (driftBtn) driftBtn.disabled = true;
-  if (resetBtn) resetBtn.disabled = true;
+  if (driftBtn instanceof HTMLButtonElement) driftBtn.disabled = true;
+  if (resetBtn instanceof HTMLButtonElement) resetBtn.disabled = true;
 }
 
+const sceneElement = document.getElementById('scene');
+if (!(sceneElement instanceof HTMLCanvasElement)) {
+  failScene('no-context');
+  throw new Error('Zorro requires a canvas with id="scene".');
+}
+const canvas = sceneElement;
+
+/** @type {THREE.WebGLRenderer} */
 let renderer;
 try {
   renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -42,6 +51,7 @@ renderer.toneMappingExposure = 1.16;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 // the finish is optional: a refused render target must not cost the scene
+/** @type {ReturnType<typeof createGrade> | null} */
 let grade = null;
 try {
   grade = createGrade(renderer);
@@ -68,6 +78,7 @@ const SKY_STOPS = [
 ];
 const HORIZON = rgb(0xc2a5a6);
 
+/** @param {number} dy */
 function skyColor(dy) {
   for (let i = 0; i < SKY_STOPS.length - 1; i++) {
     const a = SKY_STOPS[i];
@@ -188,6 +199,7 @@ scene.add(foxRoot);
 const foxMat = new THREE.MeshLambertMaterial({ vertexColors: true });
 const fox = buildFox(0.04);
 
+/** @param {THREE.BufferGeometry} geo */
 function partMesh(geo) {
   const m = new THREE.Mesh(geo, foxMat);
   m.castShadow = true;
@@ -195,37 +207,40 @@ function partMesh(geo) {
   return m;
 }
 
-foxRoot.add(partMesh(fox.geos.body));
+const bodyMesh = partMesh(fox.body);
+foxRoot.add(bodyMesh);
 
 // head, tail and ears all pivot the same way: a group at the joint, mesh offset
-function pivotPart(geoKey, pivotKey) {
-  const joint = fox.pivots[pivotKey];
+/** @param {typeof fox.head} part */
+function pivotPart({ geometry, pivot }) {
   const p = new THREE.Group();
-  p.position.fromArray(joint);
-  const m = partMesh(fox.geos[geoKey]);
-  m.position.set(-joint[0], -joint[1], -joint[2]);
+  p.position.set(...pivot);
+  const m = partMesh(geometry);
+  m.position.copy(p.position).negate();
   p.add(m);
   foxRoot.add(p);
   return p;
 }
-const headPivot = pivotPart('head', 'neck');
-const tailPivot = pivotPart('tail', 'tail');
-const earPivots = [pivotPart('earL', 'earL'), pivotPart('earR', 'earR')];
+const headPivot = pivotPart(fox.head);
+const tailPivot = pivotPart(fox.tail);
+const earPivots = [pivotPart(fox.earL), pivotPart(fox.earR)];
 
 // ---- props (trees, drifts, stones) ---------------------------------------
-const props = buildForestProps(terrain, { x: FOX_X, z: FOX_Z });
-const propsMesh = new THREE.Mesh(props.geometry, groundMat);
+const propsGeometry = buildForestProps(terrain, { x: FOX_X, z: FOX_Z });
+const propsMesh = new THREE.Mesh(propsGeometry, groundMat);
 propsMesh.castShadow = true;
 propsMesh.receiveShadow = true;
 scene.add(propsMesh);
 
 // ---- atmosphere -----------------------------------------------------------
+/** @param {string} inner @param {string} mid @param {string} outer @param {number} midStop @param {number} [size] */
 function radialTexture(inner, mid, outer, midStop, size) {
   const n = size || 128;
   const c = document.createElement('canvas');
   c.width = n;
   c.height = n;
   const g = c.getContext('2d');
+  if (!g) throw new Error('Could not create a canvas for the radial texture.');
   const grd = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
   grd.addColorStop(0, inner);
   grd.addColorStop(midStop === undefined ? 0.4 : midStop, mid);
@@ -240,6 +255,7 @@ function radialTexture(inner, mid, outer, midStop, size) {
 // the sun: a hard core, a tight bloom and a wide halation, layered like film
 const GLOW_DIR = new THREE.Vector3(-0.34, 0.09, 0.94).normalize();
 const sunPoint = new THREE.Vector3();
+/** @param {string} inner @param {string} mid @param {string} outer @param {number} midStop @param {number} scale @param {number} opacity */
 function glowSprite(inner, mid, outer, midStop, scale, opacity) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({
     map: radialTexture(inner, mid, outer, midStop),
@@ -261,6 +277,7 @@ const coreGlow = glowSprite('rgba(255,250,235,1)', 'rgba(255,226,182,0.75)', 'rg
 // low haze drifting across the snowfield
 const mistTex = radialTexture('rgba(228,236,252,0.85)', 'rgba(210,222,246,0.35)', 'rgba(200,214,242,0)', 0.35);
 const mistGeo = new THREE.PlaneGeometry(13, 2.6);
+/** @type {{ mesh: THREE.Mesh, base: number, drift: number, phase: number }[]} */
 const mists = [];
 for (let i = 0; i < 9; i++) {
   const ang = (i / 9) * Math.PI * 2 + 0.45;
@@ -313,6 +330,7 @@ function beamTexture() {
   const c = document.createElement('canvas');
   c.width = 64; c.height = 256;
   const g = c.getContext('2d');
+  if (!g) throw new Error('Could not create a canvas for the light shaft texture.');
   const v = g.createLinearGradient(0, 0, 0, 256);
   v.addColorStop(0, 'rgba(255,214,150,0)');
   v.addColorStop(0.22, 'rgba(255,214,150,0.62)');
@@ -331,6 +349,7 @@ function beamTexture() {
 }
 
 const beamTex = beamTexture();
+/** @type {{ sprite: THREE.Sprite, phase: number, base: number }[]} */
 const shafts = [];
 for (let i = 0; i < 7; i++) {
   const a = -0.58 + i * 0.20;
@@ -388,35 +407,18 @@ smallScreen.addEventListener('change', resize);
 resize();
 const target = new THREE.Vector3(FOX_X + 0.16, groundY + 0.74, FOX_Z);
 
-const qs = new URLSearchParams(location.search);
-const num = (k, d) => {
-  const v = parseFloat(qs.get(k));
-  return qs.has(k) && isFinite(v) ? v : d;
-};
-
-const orbit = { theta: num('theta', -1.05), phi: num('phi', 1.38), radius: num('r', 4.4) };
-const orbitGoal = { theta: orbit.theta, phi: orbit.phi, radius: orbit.radius };
-
-// a hand-edited URL must not be able to leave the composed arc
-orbitGoal.theta = Math.max(-1.85, Math.min(-0.75, orbitGoal.theta));
-orbitGoal.phi = Math.max(0.62, Math.min(1.52, orbitGoal.phi));
-orbitGoal.radius = Math.max(3.4, Math.min(8.2, orbitGoal.radius));
-orbit.theta = orbitGoal.theta;
-orbit.phi = orbitGoal.phi;
-orbit.radius = orbitGoal.radius;
-
-const HOME = { theta: orbit.theta, phi: orbit.phi, radius: orbit.radius };
+const orbit = new Orbit(location.search);
 
 let dragging = false;
 let lastX = 0;
 let lastY = 0;
 let lastInteract = performance.now();
-let autoSpin = num('spin', 1) > 0;
-let spinDir = 1;
 // one gate for everything that moves: the button promises motion, not just the camera
-let motionOn = autoSpin;
+let motionOn = orbit.startsMoving;
 let pointerInside = false;
+/** @type {Map<number, { x: number, y: number }>} */
 const pointers = new Map();
+/** @type {{ dist: number, radius: number } | null} */
 let pinch = null;
 
 if (driftBtn) {
@@ -431,10 +433,7 @@ if (driftBtn) {
 }
 
 function resetView() {
-  orbitGoal.theta = HOME.theta;
-  orbitGoal.phi = HOME.phi;
-  orbitGoal.radius = HOME.radius;
-  spinDir = 1;
+  orbit.reset();
   lastInteract = performance.now();
 }
 if (resetBtn) resetBtn.addEventListener('click', resetView);
@@ -447,19 +446,16 @@ canvas.addEventListener('blur', () => { pointerInside = false; });
 canvas.addEventListener('keydown', (e) => {
   const step = 0.09;
   let handled = true;
-  if (e.key === 'ArrowLeft') orbitGoal.theta -= step;
-  else if (e.key === 'ArrowRight') orbitGoal.theta += step;
-  else if (e.key === 'ArrowUp') orbitGoal.phi -= step;
-  else if (e.key === 'ArrowDown') orbitGoal.phi += step;
-  else if (e.key === '+' || e.key === '=') orbitGoal.radius -= 0.4;
-  else if (e.key === '-' || e.key === '_') orbitGoal.radius += 0.4;
+  if (e.key === 'ArrowLeft') orbit.rotate(-step);
+  else if (e.key === 'ArrowRight') orbit.rotate(step);
+  else if (e.key === 'ArrowUp') orbit.rotate(0, -step);
+  else if (e.key === 'ArrowDown') orbit.rotate(0, step);
+  else if (e.key === '+' || e.key === '=') orbit.dollyTo(orbit.goalRadius - 0.4);
+  else if (e.key === '-' || e.key === '_') orbit.dollyTo(orbit.goalRadius + 0.4);
   else if (e.key === 'Home' || e.key === 'r' || e.key === 'R') { resetView(); e.preventDefault(); return; }
   else handled = false;
   if (!handled) return;
   e.preventDefault();
-  orbitGoal.theta = Math.max(-1.85, Math.min(-0.75, orbitGoal.theta));
-  orbitGoal.phi = Math.max(0.62, Math.min(1.52, orbitGoal.phi));
-  orbitGoal.radius = Math.max(3.4, Math.min(8.2, orbitGoal.radius));
   lastInteract = performance.now();
 });
 
@@ -474,7 +470,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (pointers.size === 2) {
     dragging = false;
     canvas.classList.remove('grabbing');
-    pinch = { dist: pinchDistance(), radius: orbitGoal.radius };
+    pinch = { dist: pinchDistance(), radius: orbit.goalRadius };
     return;
   }
   dragging = true;
@@ -487,7 +483,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   if (pinch && pointers.size === 2) {
     const d = Math.max(1, pinchDistance());
-    orbitGoal.radius = Math.max(3.4, Math.min(8.2, pinch.radius * (pinch.dist / d)));
+    orbit.dollyTo(pinch.radius * (pinch.dist / d));
     lastInteract = performance.now();
     return;
   }
@@ -496,17 +492,17 @@ canvas.addEventListener('pointermove', (e) => {
   const dy = e.clientY - lastY;
   lastX = e.clientX;
   lastY = e.clientY;
-  orbitGoal.theta = Math.max(-1.85, Math.min(-0.75, orbitGoal.theta - dx * 0.006));
-  orbitGoal.phi = Math.max(0.62, Math.min(1.52, orbitGoal.phi - dy * 0.005));
+  orbit.rotate(-dx * 0.006, -dy * 0.005);
   lastInteract = performance.now();
 });
+/** @param {PointerEvent} e */
 const endDrag = (e) => {
-  if (e && e.pointerId !== undefined) pointers.delete(e.pointerId);
+  pointers.delete(e.pointerId);
   if (pointers.size < 2) pinch = null;
   if (pointers.size > 0) return;
   dragging = false;
   canvas.classList.remove('grabbing');
-  if (e && e.pointerId !== undefined && canvas.hasPointerCapture(e.pointerId)) {
+  if (canvas.hasPointerCapture(e.pointerId)) {
     canvas.releasePointerCapture(e.pointerId);
   }
 };
@@ -528,7 +524,7 @@ canvas.addEventListener('webglcontextrestored', () => location.reload());
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
-  orbitGoal.radius = Math.max(3.4, Math.min(8.2, orbitGoal.radius * Math.exp(e.deltaY * unit * 0.0012)));
+  orbit.dollyTo(orbit.goalRadius * Math.exp(e.deltaY * unit * 0.0012));
   lastInteract = performance.now();
 }, { passive: false });
 
@@ -588,12 +584,9 @@ const GESTURES = [
   { h: [0.00, 0.00], t: [0.00, 0.00], e: [0.00, 0.00], dur: 3.0 },
 ];
 const pose = { beat: 0, beatT: 0, hy: 0, hp: 0, ty: 0, tp: 0, el: 0, er: 0 };
+/** @param {number} cur @param {number} target @param {number} k @param {number} dt */
 function damp(cur, target, k, dt) {
   return cur + (target - cur) * (1 - Math.exp(-k * dt));
-}
-function ease(cur, goal, k, dt) {
-  const next = cur + (goal - cur) * Math.min(1, dt * k);
-  return Math.abs(goal - next) < 1e-4 ? goal : next;
 }
 
 const clock = new THREE.Clock();
@@ -615,29 +608,14 @@ function animate() {
   if (moving) tAcc += dt;
   const t = tAcc;
 
-  if (moving && !pointerInside && performance.now() - lastInteract > 3200 && !dragging) {
-    orbitGoal.theta += dt * 0.05 * spinDir;
-    if (orbitGoal.theta < -1.82) spinDir = 1;
-    if (orbitGoal.theta > -0.78) spinDir = -1;
-  }
-
-  if (reduceMotion) {
-    orbit.theta = orbitGoal.theta;
-    orbit.phi = orbitGoal.phi;
-    orbit.radius = orbitGoal.radius;
-  } else {
-    // ease and snap: a paused plate has to be genuinely still, not converging forever
-    orbit.theta = ease(orbit.theta, orbitGoal.theta, 6, dt);
-    orbit.phi = ease(orbit.phi, orbitGoal.phi, 6, dt);
-    orbit.radius = ease(orbit.radius, orbitGoal.radius, 6, dt);
-  }
+  const drift = moving && !pointerInside && performance.now() - lastInteract > 3200 && !dragging;
+  orbit.advance(dt, reduceMotion ? 'snap' : drift ? 'drift' : 'settle');
   placeCamera();
   camFill.position.copy(camera.position);
   camFill.target.position.copy(target);
 
   // ---- the fox acts rather than oscillates -------------------------------
   const breathe = Math.sin(t * 1.4) * 0.5 + 0.5;
-  const bodyMesh = foxRoot.children[0];
   bodyMesh.scale.set(1, 1 + breathe * 0.018, 1 + breathe * 0.024);
   foxRoot.position.y = groundY + Math.sin(t * 0.31) * 0.006;
   foxRoot.rotation.z = Math.sin(t * 0.23) * 0.009;

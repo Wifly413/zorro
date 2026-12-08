@@ -1,10 +1,13 @@
 import { GeoBuilder, VoxelSet, rgb, mix, clamp01 } from './voxel.js';
 
-export const G_BODY = 0;
-export const G_HEAD = 1;
-export const G_TAIL = 2;
-export const G_EAR_L = 3;
-export const G_EAR_R = 4;
+const G_BODY = 0;
+const G_HEAD = 1;
+const G_TAIL = 2;
+const G_EAR_L = 3;
+const G_EAR_R = 4;
+
+/** @typedef {import('./voxel.js').Triple} Triple */
+/** @typedef {0 | 1 | 2 | 3 | 4} FoxGroup */
 
 const C = {
   fur: 0xc74e16,
@@ -30,6 +33,7 @@ const BODY = [
   [17, 25.4, 16.0, 3.3],
 ];
 
+/** @param {number[][]} keys @param {number} x */
 function profile(keys, x) {
   if (x <= keys[0][0]) return keys[0].slice(1);
   for (let i = 0; i < keys.length - 1; i++) {
@@ -47,12 +51,12 @@ function profile(keys, x) {
   return keys[keys.length - 1].slice(1);
 }
 
+/** @param {number} y */
 function bodyFur(y) {
   return mix(C.fur, C.furLit, clamp01((y - 15) / 7));
 }
 
-export function buildFox(sizeV) {
-  const S = sizeV || 0.04;
+export function buildFox(S = 0.04) {
   const set = new VoxelSet();
 
   // ---------------- torso ----------------
@@ -80,6 +84,11 @@ export function buildFox(sizeV) {
   }
 
   // ---------------- shoulder + haunch masses ----------------
+  /**
+   * @param {number} cx @param {number} cy @param {number} cz
+   * @param {number} rx @param {number} ry @param {number} rz
+   * @param {FoxGroup} group @param {((x: number, y: number, z: number) => Triple | null) | null} colFn
+   */
   function blob(cx, cy, cz, rx, ry, rz, group, colFn) {
     for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
       for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
@@ -216,6 +225,7 @@ export function buildFox(sizeV) {
   }
 
   // ---------------- legs ----------------
+  /** @param {number} x0 @param {number} x1 @param {number} z0 @param {number} z1 @param {number} yTop */
   function leg(x0, x1, z0, z1, yTop) {
     for (let x = x0; x <= x1; x++) {
       for (let z = z0; z <= z1; z++) {
@@ -246,6 +256,7 @@ export function buildFox(sizeV) {
 
   // ---------------- eyes ----------------
   // place the eye on the actual outer surface rather than at a guessed depth
+  /** @param {number} x @param {number} y */
   function eyeAt(x, y) {
     for (const s of [-1, 1]) {
       for (let az = 6; az >= 2; az--) {
@@ -263,22 +274,25 @@ export function buildFox(sizeV) {
   eyeAt(25, 28);
 
   // ---------------- flush per group ----------------
-  const geos = {};
-  const groups = { body: G_BODY, head: G_HEAD, tail: G_TAIL, earL: G_EAR_L, earR: G_EAR_R };
-  for (const name in groups) {
+  /** @param {FoxGroup} group */
+  function buildPart(group) {
     const b = new GeoBuilder();
-    set.flush(b, { size: S, group: groups[name] });
-    geos[name] = b.build();
+    set.flush(b, { size: S, group });
+    return b.build();
+  }
+
+  /** @param {FoxGroup} group @param {number} x @param {number} y @param {number} z */
+  function joint(group, x, y, z) {
+    /** @type {Triple} */
+    const pivot = [x * S, y * S, z * S];
+    return { geometry: buildPart(group), pivot };
   }
 
   return {
-    geos: geos,
-    voxelCount: set.size,
-    pivots: {
-      neck: [19.5 * S, 21.5 * S, 0],
-      tail: [-19.0 * S, 16.6 * S, 0],
-      earL: [22.6 * S, 30.2 * S, -3.8 * S],
-      earR: [22.6 * S, 30.2 * S, 3.8 * S],
-    },
+    body: buildPart(G_BODY),
+    head: joint(G_HEAD, 19.5, 21.5, 0),
+    tail: joint(G_TAIL, -19.0, 16.6, 0),
+    earL: joint(G_EAR_L, 22.6, 30.2, -3.8),
+    earR: joint(G_EAR_R, 22.6, 30.2, 3.8),
   };
 }
