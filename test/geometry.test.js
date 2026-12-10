@@ -20,7 +20,9 @@ test('mesher culls exactly the shared faces of every 2×2×2 voxel arrangement',
     }
     const builder = new GeoBuilder();
     volume.flush(builder, { size: 1 });
-    assert.equal(builder.build().getAttribute('position').count, exposedFaces * 6, `voxel mask ${mask}`);
+    const mesh = builder.build();
+    assert.equal(mesh.vertexCount, exposedFaces * 4, `voxel mask ${mask} vertices`);
+    assert.equal(mesh.indexCount, exposedFaces * 6, `voxel mask ${mask} indices`);
   }
 });
 
@@ -33,7 +35,9 @@ test('a joint culls faces across voxel groups and requires a valid voxel size', 
   for (const group of [0, 1]) {
     const builder = new GeoBuilder();
     volume.flush(builder, { size: 1, group });
-    assert.equal(builder.build().getAttribute('position').count, 30);
+    const mesh = builder.build();
+    assert.equal(mesh.vertexCount, 20);
+    assert.equal(mesh.indexCount, 30);
   }
 
   for (const size of [0, -1, NaN, Infinity]) {
@@ -41,18 +45,19 @@ test('a joint culls faces across voxel groups and requires a valid voxel size', 
   }
 });
 
-function assertSurface(geometry) {
-  const position = geometry.getAttribute('position');
-  assert.ok(position.count > 0);
-  assert.equal(position.count % 6, 0);
-  for (const name of ['position', 'normal', 'color']) {
-    const attribute = geometry.getAttribute(name);
-    assert.equal(attribute.itemSize, 3, name);
-    assert.equal(attribute.count, position.count, name);
-    assert.ok(attribute.array.every(Number.isFinite), name);
-  }
-  assert.ok(!geometry.boundingBox.isEmpty());
-  assert.ok(Number.isFinite(geometry.boundingSphere.radius) && geometry.boundingSphere.radius > 0);
+/** @param {import('../src/voxel.js').MeshData} mesh */
+function assertSurface(mesh) {
+  assert.ok(mesh.vertexCount > 0);
+  assert.equal(mesh.vertexCount % 4, 0);
+  assert.equal(mesh.indexCount, (mesh.vertexCount / 4) * 6);
+  assert.equal(mesh.positions.length, mesh.vertexCount * 3);
+  assert.equal(mesh.normals.length, mesh.vertexCount * 3);
+  assert.equal(mesh.colors.length, mesh.vertexCount * 3);
+  assert.equal(mesh.indices.length, mesh.indexCount);
+  assert.ok(mesh.positions.every(Number.isFinite));
+  assert.ok(mesh.bounds.min.every(Number.isFinite));
+  assert.ok(mesh.bounds.max.every(Number.isFinite));
+  assert.ok(Number.isFinite(mesh.bounds.radius) && mesh.bounds.radius > 0);
 }
 
 test('the terrain, fox rig and forest props produce renderable geometry', () => {

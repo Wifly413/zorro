@@ -44,6 +44,13 @@ export class Orbit {
   get radius() { return this.#current.radius; }
   get goalRadius() { return this.#goal.radius; }
   get startsMoving() { return this.#startsMoving; }
+  get isSettled() {
+    return (
+      this.#current.theta === this.#goal.theta &&
+      this.#current.phi === this.#goal.phi &&
+      this.#current.radius === this.#goal.radius
+    );
+  }
 
   rotate(thetaDelta = 0, phiDelta = 0) {
     this.#goal.theta = bound(this.#goal.theta + thetaDelta, THETA, this.#goal.theta);

@@ -7,10 +7,9 @@
   },
   "scripts": {
     "check": "tsc --project jsconfig.json && npm test",
-    "test": "node --import ./test/import-map.js --test test/*.test.js"
+    "test": "node --test test/*.test.js"
   },
   "devDependencies": {
-    "@types/three": "0.160.0",
     "typescript": "5.9.3"
   }
 }
