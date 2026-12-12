@@ -33,8 +33,8 @@ function rawHeight(x, z) {
   const r = Math.hypot(x, z);
   let h = 0.62 * fbm2(x * 0.083 + 3.1, z * 0.083 + 7.7, 3);
   h += 0.20 * fbm2(x * 0.31 + 1.3, z * 0.31 + 9.1, 2);
-  h += Math.max(0, (-z - 1.2) * 0.075) + Math.max(0, (-x - 2.4) * 0.05);
-  h += Math.max(0, r - 6.2) * 0.13;
+  h += Math.max(0, (-z - 1.2) * 0.035) + Math.max(0, (-x - 2.4) * 0.05);
+  h += Math.max(0, r - 6.2) * (z > 0 ? 0.035 : 0.045);
   h += 0.22 * Math.exp(-(((x - 1.0) * (x - 1.0)) + ((z - 0.15) * (z - 0.15))) / 5.5);
   return h;
 }
@@ -136,7 +136,9 @@ export function buildTerrain() {
         top = [top[0] * (1 - 0.36 * trail), top[1] * (1 - 0.33 * trail), top[2] * (1 - 0.23 * trail)];
       }
 
+      // Continue the outer snow cells past the widest portrait dolly.
       face(b, 2, x0, x1, y, y, z0, z1, top);
+      if (j === 0) face(b, 2, x0, x1, y, y, -70, z0, top);
 
       const wallBase = SNOW_WALL[Math.floor(nv * 3) % 3];
       if (lf !== null && lf < y) face(b, 1, x0, x0, lf, y, z0, z1, shade(rgb(wallBase), 0.82));
@@ -163,7 +165,7 @@ function addPine(set, height, seed, lean) {
   /** @param {number} i */
   const rn = (i) => hash2(seed * 7 + i, 13);
   const canopyStart = Math.round(height * 0.2);
-  const maxR = 2.7 + rn(1) * 1.7;
+  const maxR = 3.7 + rn(1) * 1.9;
   const top = height;
   const bend = lean || 0;
   /** @param {number} t */
@@ -177,14 +179,14 @@ function addPine(set, height, seed, lean) {
   for (let y = canopyStart; y <= top; y++) {
     const t = (y - canopyStart) / Math.max(1, top - canopyStart);
     let r = maxR * Math.pow(1 - t, 0.82);
-    if (y % 2 === 0) r *= 1.16;
+    r *= 1.19 - ((y - canopyStart) % 4) * 0.19;
     if (r < 0.62) r = 0.62;
     const ri = Math.ceil(r);
     const ox = driftAt(y / Math.max(1, top));
     for (let dx = -ri; dx <= ri; dx++) {
       for (let dz = -ri; dz <= ri; dz++) {
         const dd = Math.pow(Math.abs(dx), 1.9) + Math.pow(Math.abs(dz), 1.9);
-        if (dd > Math.pow(r, 1.9)) continue;
+        if (dd > Math.pow(r * (0.79 + 0.33 * rn(dx * 7 + dz)), 1.9)) continue;
         const pick = PINE[Math.floor(hash2(dx * 31 + y, dz * 17 + seed) * 4) % 4];
         set.set(dx + ox, y, dz, rgb(pick));
       }
@@ -195,7 +197,7 @@ function addPine(set, height, seed, lean) {
   for (const p of set.positions()) {
     if (p[1] < canopyStart) continue;
     if (set.has(p[0], p[1] + 1, p[2])) continue;
-    if (hash2(p[0] * 13 + p[1], p[2] * 7 + seed) > 0.58 + 0.26 * hash2(seed, 99)) {
+    if (hash2(p[0] * 13 + p[1], p[2] * 7 + seed) > 0.18 + 0.24 * hash2(seed, 99)) {
       set.set(p[0], p[1], p[2], rgb(PINE_SNOW));
     }
   }
@@ -271,9 +273,10 @@ export function buildForestProps(terrain, foxSpot) {
     const x = Math.cos(ang) * rad;
     const z = Math.sin(ang) * rad;
     const dFox = Math.hypot(x - foxSpot.x, z - foxSpot.z);
-    if (dFox < 3.5) continue;
+    // Leave a valley between the two stands, looking into the sunset.
+    if (dFox < 3.5 || (z > 0 && x < 0.22 * z && x > -2.05 * z)) continue;
     if (rad > 11.4) continue;
-    if (rad < 8.8 && angDiff(ang) < 1.0) continue;
+    if (angDiff(ang) < 1.0) continue;
     const y = terrain.heightAt(x, z);
     const isPine = rnd(i, 107) > 0.3;
     const young = rnd(i, 115) > 0.7;
@@ -304,6 +307,41 @@ export function buildForestProps(terrain, foxSpot) {
       oz: t.z,
       rotY: t.rot,
     });
+  }
+
+  // A staggered line of smaller firs at the far edge of the clearing.
+  for (let i = 0; i < 38; i++) {
+    const a = i * 0.036 - 0.15;
+    const r = 8.3 + rnd(i, 307) * 2.5;
+    const x = -Math.sin(a) * r, z = Math.cos(a) * r;
+    const fir = new VoxelSet();
+    addPine(fir, 10 + Math.floor(rnd(i, 303) * 18), i + 330, 0);
+    fir.flush(builder, { size: 0.067, ox: x, oy: terrain.heightAt(x,z) - 0.1, oz: z, rotY: a });
+  }
+
+  // Winter grasses and clusters of rose hips breaking through the snow.
+  for (let i = 0; i < 73; i++) {
+    const a = rnd(i, 604) * Math.PI * 2;
+    const r = 1.45 + rnd(i, 605) * 3.8;
+    const x = Math.cos(a) * r, z = Math.sin(a) * r;
+    if (z < 0 && Math.abs(0.87*x + 0.5*z) < 1.05) continue;
+    const tuft = new VoxelSet();
+    const berries = rnd(i, 609) > 0.77;
+    for (let j = 0; j < 8; j++) {
+      const dir = j * 2.4, h = 1 + Math.floor(rnd(i,j) * (berries ? 10 : 5));
+      const stalk = rgb(j % 3 ? 0x805642 : 0xc49962);
+      for (let y = 0; y <= h; y++) {
+        const spread = 1 + y * y / h * 0.54;
+        const u = Math.round(Math.cos(dir) * spread), v = Math.round(Math.sin(dir) * spread);
+        tuft.set(u,y,v,stalk);
+        if (y === h && berries) {
+          tuft.set(u,y+1,v,rgb(0xe33312));
+          tuft.set(u+1,y+1,v,rgb(0xa41f0c));
+          if (j % 2) tuft.set(u,y+2,v,rgb(PINE_SNOW));
+        }
+      }
+    }
+    tuft.flush(builder, { size: 0.022, ox: x, oy: terrain.heightAt(x,z) - 0.015, oz: z });
   }
 
   // fallen trunks in the middle ground

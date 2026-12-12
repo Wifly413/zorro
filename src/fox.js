@@ -1,298 +1,372 @@
-import { GeoBuilder, VoxelSet, rgb, mix, clamp01 } from './voxel.js';
+import { GeoBuilder, VoxelSet, rgb, clamp01, smoothstep, hash2, noise2 } from './voxel.js';
 
-const G_BODY = 0;
-const G_HEAD = 1;
-const G_TAIL = 2;
-const G_EAR_L = 3;
-const G_EAR_R = 4;
+// The fox is sculpted as soft capsules in "fox units" (S world units each), then
+// sampled on a grid twice as fine. Every rig part is its own closed, overlapping
+// volume, so turning the head, tail or ears never opens a hole at the joint.
 
 /** @typedef {import('./voxel.js').Triple} Triple */
-/** @typedef {0 | 1 | 2 | 3 | 4} FoxGroup */
+/** @typedef {readonly [x: number, y: number, z: number, r: number]} Knot */
+/** @typedef {{ a: Knot, b: Knot, flat: number, k: number }} Limb */
+/** @typedef {readonly [min: Triple, max: Triple]} Box */
+/** @typedef {(x: number, y: number, z: number) => number} Field */
+/** @typedef {(x: number, y: number, z: number) => Triple} Paint */
+
+const CELL = 0.5;
 
 const C = {
-  fur: 0xc74e16,
-  furLit: 0xeb8330,
-  furDeep: 0x9c360f,
-  cream: 0xffe3b4,
-  creamDim: 0xd8c6b0,
-  black: 0x1d1417,
-  blackSoft: 0x33232a,
-  nose: 0x150d11,
-  socket: 0x1a1113,
+  ember: 0x7f260b,
+  rust: 0xa93a0f,
+  copper: 0xd2571a,
+  amber: 0xf0842e,
+  gold: 0xffb964,
+  cream: 0xfff0d6,
+  creamWarm: 0xf3cf9f,
+  creamShade: 0xc9a88c,
+  sock: 0x1b1216,
+  sockSoft: 0x3d2420,
+  nose: 0x120c10,
+  noseLit: 0x80747c,
+  liner: 0x140b0c,
+  irisDeep: 0xb4550a,
+  iris: 0xffb01f,
+  glint: 0xffffff,
 };
 
-// x, top, bottom, halfWidth
-const BODY = [
-  [-21, 19.2, 13.6, 3.0],
-  [-17, 21.6, 12.8, 4.4],
-  [-10, 22.0, 13.8, 4.7],
-  [-4, 21.4, 13.4, 4.3],
-  [2, 21.0, 12.4, 4.5],
-  [8, 22.6, 10.8, 5.0],
-  [13, 24.2, 12.4, 4.4],
-  [17, 25.4, 16.0, 3.3],
-];
-
-/** @param {number[][]} keys @param {number} x */
-function profile(keys, x) {
-  if (x <= keys[0][0]) return keys[0].slice(1);
-  for (let i = 0; i < keys.length - 1; i++) {
-    const a = keys[i];
-    const b = keys[i + 1];
-    if (x <= b[0]) {
-      const t = (x - a[0]) / (b[0] - a[0]);
-      return [
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-        a[3] + (b[3] - a[3]) * t,
-      ];
-    }
-  }
-  return keys[keys.length - 1].slice(1);
+/** @param {Triple} a @param {Triple} b @param {number} t @returns {Triple} */
+function blend(a, b, t) {
+  const k = clamp01(t);
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 }
 
-/** @param {number} y */
-function bodyFur(y) {
-  return mix(C.fur, C.furLit, clamp01((y - 15) / 7));
+// ---------------- sculpting ----------------
+
+/** A chain of tapered capsules. `flat` squashes it across z; `k` is the blend radius.
+ * @param {readonly Knot[]} knots @param {number} [flat] @param {number} [k] @returns {Limb[]} */
+function chain(knots, flat = 1, k = 1.4) {
+  return knots.slice(1).map((b, i) => ({ a: knots[i], b, flat, k }));
+}
+
+/** @param {readonly Limb[]} limbs @returns {Field} */
+function fieldOf(limbs) {
+  return (x, y, z) => {
+    let d = 99;
+    for (const { a, b, flat, k } of limbs) {
+      const bx = b[0] - a[0], by = b[1] - a[1], bz = (b[2] - a[2]) / flat;
+      const px = x - a[0], py = y - a[1], pz = (z - a[2]) / flat;
+      const t = clamp01((px * bx + py * by + pz * bz) / (bx * bx + by * by + bz * bz));
+      const e = Math.hypot(px - bx * t, py - by * t, pz - bz * t) - (a[3] + (b[3] - a[3]) * t);
+      const h = Math.max(0, k - Math.abs(d - e)) / k;
+      d = Math.min(d, e) - h * h * k * 0.25;
+    }
+    return d;
+  };
+}
+
+/** Overlapping locks of fur: 0 at the root, 1 at the lifted, tapering tip.
+ * @param {number} along @param {number} across @param {number} length @param {number} width */
+function lock(along, across, length, width) {
+  const v = across / width, col = Math.floor(v);
+  const s = along / length + hash2(col, 17);
+  const f = s - Math.floor(s);
+  return Math.abs(v - col - 0.5) * 2 < 1.1 - f * 0.75 ? f : f * 0.3;
+}
+
+/** @param {Triple} base @param {number} tip @param {number} [strength] */
+function groom(base, tip, strength = 1) {
+  const rooted = blend(base, rgb(C.ember), (1 - tip) * 0.3 * strength);
+  return blend(rooted, rgb(C.gold), tip * tip * tip * 0.34 * strength);
+}
+
+/** @param {Box} box @param {Field} field @param {Paint} paint @param {number} S */
+function sculpt([min, max], field, paint, S) {
+  const set = new VoxelSet();
+  const buried = rgb(C.rust);
+  const lo = min.map((v) => Math.floor(v / CELL)), hi = max.map((v) => Math.ceil(v / CELL));
+  for (let i = lo[0]; i <= hi[0]; i++) {
+    for (let j = lo[1]; j <= hi[1]; j++) {
+      for (let k = lo[2]; k <= hi[2]; k++) {
+        const x = i * CELL, y = j * CELL, z = k * CELL;
+        const d = field(x, y, z);
+        if (d <= 0) set.set(i, j, k, d > -1.6 ? paint(x, y, z) : buried);
+      }
+    }
+  }
+  const builder = new GeoBuilder();
+  set.flush(builder, { size: S * CELL });
+  return builder.build();
+}
+
+// ---------------- body ----------------
+
+/** @param {number} S */
+function buildBody(S) {
+  /** @type {Limb[]} */
+  const limbs = [
+    // deep chest, tucked waist, rounded rump
+    ...chain([[11.5, 17.6, 0, 5.7], [4.5, 17.5, 0, 5.4], [-4, 18.5, 0, 4.3], [-10, 18.3, 0, 4.6], [-16.2, 17.7, 0, 4.6]], 0.86, 2),
+    ...chain([[11.5, 20, 0, 5], [16, 23.6, 0, 4.3], [19.6, 26, 0, 3.3]], 0.9, 2.4),
+    // the gorget: a full bib that breaks into hanging points
+    ...chain([[17.2, 22.4, 0, 3.7], [15.4, 17.2, 0, 3.7], [13.2, 13, 0, 1.1]], 0.95, 1.8),
+  ];
+  for (const s of [-1, 1]) {
+    const step = s < 0 ? 1.4 : -0.4;
+    const push = s < 0 ? -1.6 : 0.4;
+    limbs.push(
+      ...chain([[16.6, 22, s * 2.6, 2.3], [14.2, 16.4, s * 3.7, 0.5]], 1, 1),
+      ...chain([[15.6, 24, s * 2.4, 2.4], [10.8, 20, s * 4.8, 0.6]], 1, 1),
+      // shoulder, straight slender foreleg, neat paw
+      ...chain([[8.6, 18, s * 2.5, 3.5], [8.6 + step * 0.5, 12.4, s * 3, 2.3], [8.4 + step, 6.8, s * 3, 1.45], [8.8 + step, 1.6, s * 2.9, 1.3]], 0.9, 1.2),
+      ...chain([[8.9 + step, 0.7, s * 2.9, 1.5], [10.7 + step, 0.4, s * 2.9, 1.35]], 1.05, 0.6),
+      // thigh, knee, hock
+      ...chain([[-14.2, 17, s * 2.5, 4.3], [-11.6 + push * 0.4, 11.2, s * 3.3, 2.7], [-16 + push, 6.8, s * 3.1, 1.4], [-14.8 + push, 1.5, s * 3, 1.3]], 0.88, 1.2),
+      ...chain([[-14.7 + push, 0.7, s * 3, 1.5], [-12.9 + push, 0.4, s * 3, 1.35]], 1.05, 0.6),
+    );
+  }
+  const form = fieldOf(limbs);
+
+  /** Positive inside the bib. @param {number} x @param {number} y @param {number} z */
+  const bib = (x, y, z) => Math.min(x - (y - 16) * 0.55 - 12.6 - Math.abs(z) * 0.5, (y - 11) * 0.7);
+
+  /** @param {number} x @param {number} y @param {number} z */
+  function coat(x, y, z) {
+    if (bib(x, y, z) > -0.6) return lock(-y + Math.abs(z) * 0.3, z + 20, 4.2, 1.6);
+    return lock(-x + (22 - y) * 0.45, Math.atan2(z, y - 17.5) * 5.2 + 40, 8.5, 1.5);
+  }
+
+  /** @type {Field} */
+  const field = (x, y, z) => {
+    const d = form(x, y, z);
+    if (d > 1.3 || d < -1.8) return d;
+    const shag = smoothstep(8, 13, y) * (bib(x, y, z) > -0.6 ? 1.05 : 0.6);
+    return d - (coat(x, y, z) - 0.35) * shag;
+  };
+
+  /** @type {Paint} */
+  const paint = (x, y, z) => {
+    const az = Math.abs(z), tip = coat(x, y, z);
+    const drift = noise2(x * 0.22 + 31, y * 0.3 + z * 0.22 + 9) - 0.5;
+
+    let col = blend(rgb(C.amber), rgb(C.copper), smoothstep(12.5, 18, y + drift * 4));
+    col = blend(col, rgb(C.rust), smoothstep(18.5, 23, y + drift * 3) * 0.85 * (1 - smoothstep(13, 18, x) * 0.5));
+    col = groom(col, tip, 0.7);
+
+    // pale underside, following the tuck of the waist
+    const belly = 13.4 + smoothstep(8, -4, x) * 2.2 - az * 0.35 + tip * 0.9;
+    if (az < 3.2) col = blend(col, rgb(C.creamWarm), smoothstep(-0.5, 0.7, belly - y) * smoothstep(-11, -7.5, x));
+
+    const b = bib(x, y, z) + tip * 1.3 - 0.4;
+    if (b > 0) {
+      const snow = blend(rgb(C.creamShade), rgb(C.cream), 0.45 + tip * 0.6);
+      col = blend(col, blend(snow, rgb(C.creamWarm), smoothstep(16, 12, y) * 0.5), 0.5 + b * 0.8);
+    }
+
+    // dark stockings with a feathered hem
+    const hem = y + (noise2(x * 1.4 + 70, z * 1.4 + 70) - 0.5) * 3.4;
+    if (y < 11.5) {
+      col = blend(col, rgb(C.rust), smoothstep(11.5, 8.5, hem));
+      col = blend(col, rgb(C.sockSoft), smoothstep(9, 6.8, hem));
+      col = blend(col, rgb(C.sock), smoothstep(7, 4, hem));
+    }
+    return col;
+  };
+
+  return sculpt([[-23, -0.5, -9], [23, 31, 9]], field, paint, S);
+}
+
+// ---------------- head ----------------
+
+/** Paint the near eye, or return null outside it.
+ * @param {number} x @param {number} y @param {number} az @returns {Triple | null} */
+function eye(x, y, az) {
+  const dx = x - 26.5, dz = az - 3.5;
+  if (Math.abs(dx * 0.62 + dz * 0.78) > 2.6) return null;
+  const u = dx * 0.78 - dz * 0.62; // towards the nose
+  const v = y - 28.6 + u * 0.22;   // almond, outer corner lifted
+  const r = (u * u) / 5.2 + (v * v) / 2.5;
+  if (r > 1) return null;
+  if (r > 0.46 || v > 0.95) return rgb(C.liner);
+  if (u > -0.88 && u < 0.02 && v > 0.18) return rgb(C.glint);
+  if (Math.abs(u - 0.1) < 0.42) return rgb(C.liner);
+  return blend(rgb(C.iris), rgb(C.irisDeep), v * 0.7 + 0.15);
+}
+
+/** @param {number} S */
+function buildHead(S) {
+  /** @type {Limb[]} */
+  const limbs = [
+    ...chain([[20, 26.4, 0, 3.7], [23.8, 28, 0, 4.5]], 1.04, 2),
+    // long tapering muzzle, chin tucked beneath
+    ...chain([[25.6, 26.9, 0, 3.3], [29, 25.8, 0, 2.15], [33, 25.2, 0, 1.3]], 0.92, 1.8),
+    ...chain([[26, 24.8, 0, 2], [31.6, 23.9, 0, 0.8]], 0.95, 0.8),
+    ...chain([[33.3, 25.7, 0, 1.05], [33.8, 25.6, 0, 0.95]], 1.15, 0.3),
+  ];
+  for (const s of [-1, 1]) {
+    limbs.push(
+      // swept cheek ruffs in two points, and a soft brow
+      ...chain([[24, 26.2, s * 2.6, 2.7], [20.8, 24.6, s * 6.4, 0.5]], 1, 1.4),
+      ...chain([[23, 25.2, s * 2.2, 2.4], [20, 22.2, s * 4.4, 0.5]], 1, 1),
+      ...chain([[26.4, 30.5, s * 1.7, 1], [23.8, 31, s * 3.6, 1.1]], 1, 1.2),
+    );
+  }
+  const form = fieldOf(limbs);
+
+  /** @param {number} x @param {number} y @param {number} z */
+  const coat = (x, y, z) => lock(-x + Math.abs(z) * 0.4, Math.atan2(z, y - 26.5) * 4 + 40, 3.6, 1.4);
+
+  /** @type {Field} */
+  const field = (x, y, z) => {
+    const d = form(x, y, z);
+    const shag = 0.6 * smoothstep(25, 21.5, x);
+    return d - (coat(x, y, z) - 0.35) * shag;
+  };
+
+  /** @type {Paint} */
+  const paint = (x, y, z) => {
+    const az = Math.abs(z), tip = coat(x, y, z);
+    if (x > 32.7 && y > 24.6) return y > 26.3 && az < 0.6 && x < 34 ? rgb(C.noseLit) : rgb(C.nose);
+    const iris = eye(x, y, az);
+    if (iris) return iris;
+
+    // russet crown and bridge melting into amber cheeks
+    let col = blend(rgb(C.amber), rgb(C.copper), smoothstep(26, 29, y));
+    col = blend(col, rgb(C.rust), smoothstep(29.5, 32, y) * 0.6 + smoothstep(1.6, 0.2, az) * smoothstep(26, 28, x) * 0.4);
+    col = groom(col, tip, smoothstep(27, 23, x) * 0.9);
+    // pale brow spots sharpen the look
+    if (y > 30.2 && x > 25.2 && az > 1.1 && az < 2.9) col = blend(col, rgb(C.gold), 0.22);
+
+    // white mask: lips, chin and cheeks, rising behind the eye
+    const line = x > 27.4 ? 25.5 - (x - 27.4) * 0.06 : 26.2 + smoothstep(3, 5, az) * 0.8;
+    const edge = line + tip * 0.6 * smoothstep(27, 24, x) - y;
+    if (x > 19.6 && edge > 0) {
+      col = blend(rgb(C.creamWarm), rgb(C.cream), edge * 0.9);
+      col = blend(col, rgb(C.creamShade), smoothstep(23, 20, x) * (1 - tip) * 0.6);
+    } else if (x > 27.4 && x < 31.4 && az > 1 && edge > -0.95) {
+      col = blend(col, rgb(C.ember), 0.75); // tear mark
+    }
+    if (x > 29 && y > 24.1 && y < 24.7 && az > 0.4) col = rgb(C.sockSoft); // mouth
+    return col;
+  };
+
+  return sculpt([[15.5, 20.5, -8], [35.5, 34, 8]], field, paint, S);
+}
+
+// ---------------- ears ----------------
+
+/** @param {number} side @param {number} S */
+function buildEar(side, S) {
+  const BASE = 29, HEIGHT = 10.4;
+  /** @param {number} y @param {number} z */
+  function shell(y, z) {
+    const t = clamp01((y - BASE) / HEIGHT);
+    const w = 3 * Math.pow(1 - t, 0.72) + 0.2;
+    return { t, w, dz: z * side - (3.7 + t * 1.5) };
+  }
+  /** @type {Field} */
+  const field = (x, y, z) => {
+    if (y < BASE - 0.1 || y > BASE + HEIGHT) return 1;
+    const { t, w, dz } = shell(y, z);
+    const q = dz / w;
+    if (Math.abs(q) > 1) return 1;
+    const round = Math.sqrt(1 - q * q);
+    const back = 22.9 - t * 0.9 - (0.7 + 1.8 * (1 - t)) * round;
+    // the cup opens forward between two raised rims
+    const front = 23.6 - t * 0.7 - (Math.abs(dz) < w - 0.8 ? 1.3 * (1 - t) * round : 0);
+    return Math.max(back - x, x - front) - 0.05;
+  };
+  /** @type {Paint} */
+  const paint = (x, y, z) => {
+    const { t, w, dz } = shell(y, z);
+    const strand = noise2(z * 1.8 + 50, y * 0.45 + 20);
+    const cup = x > 21.9 - t * 0.8 && Math.abs(dz) < w - 0.65;
+    if (cup && t < 0.8) {
+      const deep = blend(rgb(C.creamShade), rgb(C.sockSoft), t * 0.7 + 0.15);
+      return blend(deep, rgb(C.cream), smoothstep(0.35, 0.7, strand) * (1 - t * 0.8));
+    }
+    const col = groom(blend(rgb(C.copper), rgb(C.rust), t), strand, 0.8);
+    return blend(col, rgb(C.sock), smoothstep(0.42, 0.66, t + (strand - 0.5) * 0.25));
+  };
+  return sculpt([[19, BASE, side < 0 ? -8.5 : 0], [25, BASE + HEIGHT, side < 0 ? 0 : 8.5]], field, paint, S);
+}
+
+// ---------------- tail ----------------
+
+/** @param {number} S */
+function buildTail(S) {
+  // a slow S: off the rump, low over the snow, then a lifted white flame
+  /** @type {readonly Knot[]} */
+  const keys = [
+    [-16.5, 18.6, 0, 2.1], [-20.5, 17.6, -0.2, 2.9], [-25, 14.4, -1.4, 4.5], [-29.5, 11.8, -3.6, 5.8],
+    [-34.5, 11.2, -6.2, 6.1], [-39, 13, -8.2, 4.9], [-42.2, 16.4, -9, 3], [-43.6, 20.2, -8.8, 0.5],
+  ];
+  /** @type {Knot[]} */
+  const spine = [];
+  const SUB = 4;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const p = keys[Math.max(0, i - 1)], a = keys[i], b = keys[i + 1], n = keys[Math.min(keys.length - 1, i + 2)];
+    for (let s = 0; s < SUB; s++) {
+      const t = s / SUB;
+      /** @param {0 | 1 | 2 | 3} c */
+      const at = (c) => 0.5 * (2 * a[c] + (b[c] - p[c]) * t + (2 * p[c] - 5 * a[c] + 4 * b[c] - n[c]) * t * t + (3 * (a[c] - b[c]) + n[c] - p[c]) * t * t * t);
+      spine.push([at(0), at(1), at(2), at(3)]);
+    }
+  }
+  spine.push(keys[keys.length - 1]);
+  const last = spine.length - 1;
+
+  /** Distance to the surface plus brush coordinates along and around the spine.
+   * @param {number} x @param {number} y @param {number} z */
+  function brush(x, y, z) {
+    let d = 99, along = 0, angle = 0, up = 0;
+    for (let i = 0; i < last; i++) {
+      const a = spine[i], b = spine[i + 1];
+      const bx = b[0] - a[0], by = b[1] - a[1], bz = b[2] - a[2];
+      const px = x - a[0], py = y - a[1], pz = z - a[2];
+      const t = clamp01((px * bx + py * by + pz * bz) / (bx * bx + by * by + bz * bz));
+      const qx = px - bx * t, qy = py - by * t, qz = pz - bz * t;
+      const r = a[3] + (b[3] - a[3]) * t;
+      const e = Math.hypot(qx, qy, qz) - r;
+      if (e < d) {
+        d = e;
+        along = (i + t) / last;
+        // across the bend the vertical radius leans into x; fold both together
+        const rise = qy * 0.8 - qx * Math.sign(by) * 0.6 * smoothstep(0.6, 0.9, along);
+        angle = Math.atan2(qz, rise);
+        up = rise / r;
+      }
+    }
+    const tip = lock(along * 40, angle * 5 + 40, 6.4, 2.3);
+    return { d: d - (tip - 0.35) * 1.5 * Math.sin(Math.PI * Math.min(1, along * 0.9 + 0.08)), along, up, tip };
+  }
+
+  /** @type {Paint} */
+  const paint = (x, y, z) => {
+    const { along, up, tip } = brush(x, y, z);
+    let col = blend(rgb(C.amber), rgb(C.copper), up * 0.7 + 0.6);
+    col = blend(col, rgb(C.rust), smoothstep(0.2, 0.9, up) * 0.7);
+    // smoky band before the white, its border torn into locks
+    const a = along + (tip - 0.5) * 0.09;
+    col = blend(col, rgb(C.ember), smoothstep(0.42, 0.64, a) * 0.65);
+    col = groom(col, tip, 1.15);
+    const snow = blend(blend(rgb(C.creamShade), rgb(C.cream), 0.35 + tip * 0.75), rgb(C.creamWarm), clamp01(-up) * 0.45);
+    return blend(col, snow, smoothstep(0.62, 0.68, a));
+  };
+
+  return sculpt([[-46, 2.5, -17], [-13, 22.5, 6]], (x, y, z) => brush(x, y, z).d, paint, S);
 }
 
 export function buildFox(S = 0.04) {
-  const set = new VoxelSet();
-
-  // ---------------- torso ----------------
-  for (let x = -21; x <= 17; x++) {
-    const p = profile(BODY, x);
-    const top = p[0];
-    const bot = p[1];
-    const half = p[2];
-    const mid = (top + bot) * 0.5;
-    const ry = (top - bot) * 0.5;
-    for (let y = Math.ceil(bot); y <= Math.floor(top); y++) {
-      const ny = (y - mid) / ry;
-      for (let z = -Math.ceil(half); z <= Math.ceil(half); z++) {
-        const nz = z / half;
-        if (ny * ny + nz * nz > 1.04) continue;
-        const az = Math.abs(z);
-        let col;
-        if (y < 13.2 && az <= 2.0) col = rgb(C.cream);
-        else if (y < 14.4 && az <= 1.7) col = mix(C.cream, C.fur, (y - 13.2) / 1.2);
-        else if (x > 13 && y < 21.6 && az <= 2.3) col = mix(C.cream, C.creamDim, clamp01((21 - y) / 8));
-        else col = bodyFur(y);
-        set.set(x, y, z, col, G_BODY);
-      }
-    }
-  }
-
-  // ---------------- shoulder + haunch masses ----------------
-  /**
-   * @param {number} cx @param {number} cy @param {number} cz
-   * @param {number} rx @param {number} ry @param {number} rz
-   * @param {FoxGroup} group @param {((x: number, y: number, z: number) => Triple | null) | null} colFn
-   */
-  function blob(cx, cy, cz, rx, ry, rz, group, colFn) {
-    for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
-      for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
-        for (let z = Math.floor(cz - rz); z <= Math.ceil(cz + rz); z++) {
-          const dx = (x - cx) / rx;
-          const dy = (y - cy) / ry;
-          const dz = (z - cz) / rz;
-          if (dx * dx + dy * dy + dz * dz > 1.0) continue;
-          if (colFn) {
-            const c = colFn(x, y, z);
-            if (!c) continue;
-            set.set(x, y, z, c, group);
-          } else {
-            set.set(x, y, z, bodyFur(y), group);
-          }
-        }
-      }
-    }
-  }
-
-  for (const s of [-1, 1]) {
-    blob(9.0, 16.0, s * 3.6, 4.6, 5.4, 2.6, G_BODY, null);
-    blob(-12.5, 15.5, s * 3.6, 5.0, 6.4, 2.7, G_BODY, null);
-  }
-
-  // ---------------- neck ----------------
-  for (let x = 14; x <= 20; x++) {
-    const t = (x - 14) / 6;
-    const cy = 20.8 + t * 5.0;
-    const ry = 4.5 - t * 1.0;
-    const rz = 3.9 - t * 0.8;
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
-      for (let z = -Math.ceil(rz); z <= Math.ceil(rz); z++) {
-        const dy = (y - cy) / ry;
-        const dz = z / rz;
-        if (dy * dy + dz * dz > 1.0) continue;
-        const az = Math.abs(z);
-        let col;
-        if (y < 20.4 && az <= 2.0) col = rgb(C.cream);
-        else col = bodyFur(y);
-        set.set(x, y, z, col, G_BODY);
-      }
-    }
-  }
-
-  // ---------------- skull ----------------
-  // blob() already iterates an ellipsoid with the same bounds and test; the
-  // colour rule just says where the cream mask ends
-  blob(24.6, 27.4, 0, 4.6, 4.6, 4.2, G_HEAD, (x, y) => {
-    if (y < 25.8 && x > 22.6) return rgb(C.cream);
-    if (y < 25.0 && x > 20.5) return mix(C.cream, C.creamDim, 0.6);
-    return bodyFur(y + 2);
-  });
-
-  // ---------------- muzzle ----------------
-  for (let x = 27; x <= 33; x++) {
-    const t = (x - 27) / 6;
-    const cy = 26.0 - t * 1.5;
-    const ry = 3.0 - t * 1.5;
-    const rz = 3.1 - t * 1.55;
-    for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
-      for (let z = -Math.ceil(rz); z <= Math.ceil(rz); z++) {
-        const dy = (y - cy) / ry;
-        const dz = z / rz;
-        if (dy * dy + dz * dz > 1.0) continue;
-        let col;
-        if (x >= 32) col = rgb(C.nose);
-        else if (y < cy - 0.5) col = rgb(C.cream);
-        else if (y > cy + 0.6) col = mix(C.fur, C.furDeep, 0.35);
-        else col = mix(C.fur, C.furLit, 0.55);
-        set.set(x, y, z, col, G_HEAD);
-      }
-    }
-  }
-
-  // ---------------- ears ----------------
-  for (const side of [-1, 1]) {
-    const group = side < 0 ? G_EAR_L : G_EAR_R;
-    const BASE_Y = 30.2;
-    const TIP_Y = 38.2;
-    for (let y = Math.floor(BASE_Y); y <= TIP_Y; y++) {
-      const t = clamp01((y - BASE_Y) / (TIP_Y - BASE_Y));
-      const x0 = 19.4 + t * 2.4;
-      const x1 = 25.8 - t * 2.4;
-      const zIn = 1.3 + t * 2.5;
-      const zOut = 6.4 - t * 1.5;
-      const zLo = Math.ceil(zIn);
-      const zHi = Math.floor(zOut);
-      for (let x = Math.ceil(x0); x <= Math.floor(x1); x++) {
-        for (let zi = zLo; zi <= zHi; zi++) {
-          const z = side < 0 ? -zi : zi;
-          const inner = zi <= zLo + 1;
-          let col;
-          if (y >= TIP_Y - 3.0) col = rgb(C.black);
-          else if (inner) col = rgb(C.creamDim);
-          else col = mix(C.fur, C.furLit, clamp01((y - BASE_Y) / 7));
-          set.set(x, y, z, col, group);
-        }
-      }
-    }
-  }
-
-  // ---------------- tail ----------------
-  const TAIL = [
-    [-19.0, 16.6, 3.2],
-    [-23.0, 14.2, 5.0],
-    [-27.5, 12.6, 5.9],
-    [-32.0, 11.8, 5.4],
-    [-36.0, 11.4, 3.4],
-    [-38.5, 11.2, 1.6],
-  ];
-  for (let i = 0; i < TAIL.length - 1; i++) {
-    const a = TAIL[i];
-    const b = TAIL[i + 1];
-    const steps = Math.max(1, Math.ceil(Math.abs(b[0] - a[0])));
-    for (let s = 0; s <= steps; s++) {
-      const t = s / steps;
-      const cx = a[0] + (b[0] - a[0]) * t;
-      const cy = a[1] + (b[1] - a[1]) * t;
-      const r = a[2] + (b[2] - a[2]) * t;
-      for (let y = Math.floor(cy - r); y <= Math.ceil(cy + r); y++) {
-        for (let z = -Math.ceil(r); z <= Math.ceil(r); z++) {
-          const dy = (y - cy) / r;
-          const dz = z / r;
-          if (dy * dy + dz * dz > 1.0) continue;
-          let col;
-          if (cx < -33.4) col = rgb(C.cream);
-          else if (cx < -31.0) col = mix(C.cream, C.fur, (cx + 33.4) / 2.4);
-          else col = mix(C.furDeep, C.furLit, clamp01((y - cy + r) / (2 * r)));
-          set.set(Math.round(cx), y, z, col, G_TAIL);
-        }
-      }
-    }
-  }
-
-  // ---------------- legs ----------------
-  /** @param {number} x0 @param {number} x1 @param {number} z0 @param {number} z1 @param {number} yTop */
-  function leg(x0, x1, z0, z1, yTop) {
-    for (let x = x0; x <= x1; x++) {
-      for (let z = z0; z <= z1; z++) {
-        for (let y = 0; y <= yTop; y++) {
-          let col;
-          if (y < 3) col = rgb(C.black);
-          else if (y < 6) col = mix(C.black, C.blackSoft, (y - 3) / 3);
-          else if (y < 9) col = mix(C.blackSoft, C.furDeep, (y - 6) / 3);
-          else col = bodyFur(y);
-          set.set(x, y, z, col, G_BODY);
-        }
-      }
-    }
-  }
-  for (const s of [-1, 1]) {
-    const zf = s < 0 ? [-4, -2] : [2, 4];
-    leg(7, 10, zf[0], zf[1], 13);
-    leg(-14, -10, zf[0], zf[1], 14);
-    // paws: black shoes reaching one voxel past each leg
-    for (const p of [[8, 11], [-15, -11]]) {
-      for (let x = p[0]; x <= p[1]; x++) {
-        for (let z = zf[0]; z <= zf[1]; z++) {
-          for (let y = 0; y <= 2; y++) set.set(x, y, z, rgb(C.black), G_BODY);
-        }
-      }
-    }
-  }
-
-  // ---------------- eyes ----------------
-  // place the eye on the actual outer surface rather than at a guessed depth
-  /** @param {number} x @param {number} y */
-  function eyeAt(x, y) {
-    for (const s of [-1, 1]) {
-      for (let az = 6; az >= 2; az--) {
-        const z = s * az;
-        if (!set.has(x, y, z)) continue;
-        set.set(x, y, z, rgb(C.socket), G_HEAD);
-        break;
-      }
-    }
-  }
-  // two rows so the eye reads as an eye at poster distance, not as a stray dark voxel
-  eyeAt(24, 29);
-  eyeAt(25, 29);
-  eyeAt(24, 28);
-  eyeAt(25, 28);
-
-  // ---------------- flush per group ----------------
-  /** @param {FoxGroup} group */
-  function buildPart(group) {
-    const b = new GeoBuilder();
-    set.flush(b, { size: S, group });
-    return b.build();
-  }
-
-  /** @param {FoxGroup} group @param {number} x @param {number} y @param {number} z */
-  function joint(group, x, y, z) {
+  /** @param {import('./voxel.js').MeshData} geometry @param {number} x @param {number} y @param {number} z */
+  function joint(geometry, x, y, z) {
     /** @type {Triple} */
     const pivot = [x * S, y * S, z * S];
-    return { geometry: buildPart(group), pivot };
+    return { geometry, pivot };
   }
 
   return {
-    body: buildPart(G_BODY),
-    head: joint(G_HEAD, 19.5, 21.5, 0),
-    tail: joint(G_TAIL, -19.0, 16.6, 0),
-    earL: joint(G_EAR_L, 22.6, 30.2, -3.8),
-    earR: joint(G_EAR_R, 22.6, 30.2, 3.8),
+    body: buildBody(S),
+    head: joint(buildHead(S), 19.5, 21.5, 0),
+    tail: joint(buildTail(S), -19.0, 16.6, 0),
+    earL: joint(buildEar(-1, S), 22.6, 30.2, -3.8),
+    earR: joint(buildEar(1, S), 22.6, 30.2, 3.8),
   };
 }

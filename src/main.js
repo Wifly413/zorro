@@ -20,11 +20,28 @@ const fallbackEl = document.getElementById('fallback');
 const fallbackFix = document.getElementById('fallback-fix');
 const driftBtn = document.getElementById('drift');
 const resetBtn = document.getElementById('reset');
-const datumEl = document.getElementById('datum');
+const focusBtn = document.getElementById('focus');
+const info = document.querySelector('dialog');
+document.getElementById('about')?.addEventListener('click', () => info?.showModal());
+
+function toggleInterface() {
+  const hidden = html.classList.toggle('immersive');
+  const label = hidden ? 'Show interface' : 'Hide interface';
+  focusBtn?.setAttribute('aria-label', label);
+  focusBtn?.setAttribute('title', label);
+}
+focusBtn?.addEventListener('click', toggleInterface);
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !info?.open && html.classList.contains('immersive')) toggleInterface();
+});
+window.addEventListener('error', () => {
+  if (html.classList.contains('is-warming')) failScene('no-context');
+});
 const smallScreen = window.matchMedia('(max-width: 60rem)');
 
 /** @param {'no-context' | 'lost'} reason */
 function failScene(reason) {
+  html.classList.remove('is-ready', 'is-warming', 'immersive');
   html.classList.add('is-failed');
   if (statusEl) statusEl.hidden = true;
   if (fallbackEl) {
@@ -61,9 +78,9 @@ catch (err) { console.warn('Cinematic finish unavailable; drawing the plate dire
 // ---- 5 unified shaders ----------------------------------------------------
 const shadowProg = createProgram(gl, SHADOW_VS, SHADOW_FS, ['uLightVP', 'uModel']);
 const voxelProg = createProgram(gl, VOXEL_VS, VOXEL_FS, [
-  'uVP', 'uModel', 'uLightVP', 'uCamPos', 'uCamFillDir', 'uShadowTexel', 'uShadowMap', 'uToneMap',
+  'uVP', 'uModel', 'uLightVP', 'uSubject', 'uCamPos', 'uCamFillDir', 'uShadowTexel', 'uShadowMap', 'uToneMap',
 ]);
-const skyProg = createProgram(gl, SKY_VS, SKY_FS, ['uCamForward', 'uCamRight', 'uCamUp', 'uFovAspect', 'uToneMap']);
+const skyProg = createProgram(gl, SKY_VS, SKY_FS, ['uSunDir', 'uCamForward', 'uCamRight', 'uCamUp', 'uFovAspect', 'uToneMap']);
 const pointsProg = createProgram(gl, POINTS_VS, POINTS_FS, ['uVP', 'uCamPos', 'uTime', 'uSize', 'uKind', 'uOpacity']);
 const spriteProg = createProgram(gl, SPRITE_VS, SPRITE_FS, [
   'uVP', 'uCamRight', 'uCamUp', 'uCamPos', 'uCenter', 'uScale', 'uRot',
@@ -73,7 +90,7 @@ const emptyVao = gl.createVertexArray();
 
 // ---- sun & dual-layer shadow map ------------------------------------------
 const SUN_DIR = vec3Normalize(-0.20, 0.40, 0.89);
-const GLOW_DIR = vec3Normalize(-0.34, 0.09, 0.94);
+let glowDir = vec3Normalize(-0.74, 0.115, 0.67);
 const TAN_HALF_FOV = Math.tan((38 * Math.PI) / 360);
 
 const shadowMap = createShadowMap(gl, smallScreen.matches ? 1024 : 2048);
@@ -83,11 +100,6 @@ const lightVP = mat4Multiply(
   mat4LookAt(mat4Create(), [SUN_DIR[0] * 22, SUN_DIR[1] * 22, SUN_DIR[2] * 22], [0, 0, 0]),
 );
 
-if (datumEl) {
-  const az = ((Math.atan2(SUN_DIR[0], SUN_DIR[2]) * 180) / Math.PI + 360) % 360;
-  const el = (Math.asin(SUN_DIR[1]) * 180) / Math.PI;
-  datumEl.textContent = `sun ${az.toFixed(0)}° · ${el.toFixed(0)}°`;
-}
 
 // ---- GPU particle VAOs (stars, snow, sparks) ------------------------------
 const starPos = new Float32Array(260 * 3);
@@ -113,11 +125,6 @@ for (let i = 0; i < SPARK_N; i++) {
 const sparkVao = createPointVao(gl, sparkPos);
 
 // ---- procedural atmosphere tables -----------------------------------------
-const SUN_GLOWS = [
-  { inner: [1, 0.341914, 0.097587, 0.55], mid: [1, 0.254152, 0.076185, 0.20], outer: [1, 0.187821, 0.061246, 0], midStop: 0.35, scale: 96, base: 0.16, freq: 0.13, phase: 1.2, amp: 0.025 },
-  { inner: [1, 0.760525, 0.485150, 0.95], mid: [1, 0.456411, 0.171441, 0.42], outer: [1, 0.351533, 0.127438, 0], midStop: 0.24, scale: 46, base: 0.60, freq: 0.21, phase: 0.0, amp: 0.050 },
-  { inner: [1, 0.955973, 0.830770, 1.00], mid: [1, 0.760525, 0.467784, 0.75], outer: [1, 0.577580, 0.262251, 0], midStop: 0.18, scale: 12, base: 0.95, freq: 0.33, phase: 0.0, amp: 0.030 },
-];
 const MIST_GRAD = {
   inner: [0.775822, 0.838799, 0.973445, 0.85],
   mid:   [0.644480, 0.730461, 0.921582, 0.35],
@@ -128,14 +135,14 @@ const SHAFTS = Array.from({ length: 7 }, (_, i) => {
   return {
     pos: [Math.sin(a) * dist - 2, 4.2 + (i % 2) * 1.4, Math.cos(a) * dist + 2],
     scale: [2.4 + (i % 2) * 1.4, 15 + (i % 3) * 4],
-    rot: (i - 3) * 0.045, phase: i * 1.3, base: 0.12 + (i % 3) * 0.04,
+    rot: (i - 3) * 0.045, phase: i * 1.3, base: 0.055 + (i % 3) * 0.018,
   };
 });
 const MISTS = Array.from({ length: 9 }, (_, i) => {
   const ang = (i / 9) * Math.PI * 2 + 0.45, rad = 4.6 + (i % 3) * 2.4;
   return {
     baseX: Math.cos(ang) * rad, y: 0.62 + (i % 2) * 0.3, z: Math.sin(ang) * rad,
-    drift: (i % 3) - 1, phase: i * 1.7, opacity: 0.17 + (i % 4) * 0.032,
+    drift: (i % 3) - 1, phase: i * 1.7, opacity: 0.07 + (i % 4) * 0.014,
   };
 });
 
@@ -146,9 +153,9 @@ const MISTS = Array.from({ length: 9 }, (_, i) => {
 let assets = null;
 let staticShadowDirty = true, dynamicShadowDirty = true;
 
-const FOX_X = 0.0, FOX_Z = 0.0, FOX_YAW = 0.42;
+const FOX_X = 0.0, FOX_Z = 0.0, FOX_YAW = 0.22;
 const orbit = new Orbit(location.search);
-let dpr = 1, cssW = 1, cssH = 1, bufW = 1, bufH = 1, cachedRailPx = 0;
+let dpr = 1, cssW = 1, cssH = 1, bufW = 1, bufH = 1;
 
 const projMat = mat4Create(), viewMat = mat4Create(), vpMat = mat4Create();
 const identityMat = mat4Create(), mFoxRoot = mat4Create(), mTmp = mat4Create();
@@ -181,7 +188,7 @@ function resize() {
   bufW = Math.max(1, Math.round(cssW * dpr));
   bufH = Math.max(1, Math.round(cssH * dpr));
   if (canvas.width !== bufW || canvas.height !== bufH) { canvas.width = bufW; canvas.height = bufH; }
-  cachedRailPx = parseFloat(getComputedStyle(html).getPropertyValue('--rail')) || 0;
+  glowDir = cssW <= cssH ? vec3Normalize(-0.565, 0.015, 0.824) : vec3Normalize(-0.74, 0.115, 0.67);
   mat4Perspective(projMat, 38, cssW / cssH, 0.1, 600);
   if (grade) grade.setSize(bufW, bufH);
   if (shadowMap.resize(smallScreen.matches ? 1024 : 2048)) { staticShadowDirty = true; dynamicShadowDirty = true; }
@@ -193,18 +200,20 @@ smallScreen.addEventListener('change', resize);
 resize();
 
 // ---- controls & input -----------------------------------------------------
-if (driftBtn) {
-  driftBtn.setAttribute('aria-pressed', String(motionOn));
-  driftBtn.textContent = motionOn ? 'Pause motion' : 'Resume motion';
-  driftBtn.addEventListener('click', () => {
-    motionOn = !motionOn;
-    driftBtn.setAttribute('aria-pressed', String(motionOn));
-    driftBtn.textContent = motionOn ? 'Pause motion' : 'Resume motion';
-    lastInteract = performance.now();
-    wake();
-  });
+function syncMotion() {
+  const label = document.getElementById('motion-label');
+  const playing = motionOn && !reduceMotion;
+  driftBtn?.setAttribute('aria-pressed', String(playing));
+  if (label) label.textContent = playing ? 'Pause' : 'Play';
 }
-
+syncMotion();
+driftBtn?.addEventListener('click', () => {
+  motionOn = !(motionOn && !reduceMotion);
+  reduceMotion = false;
+  syncMotion();
+  lastInteract = performance.now();
+  wake();
+});
 function resetView() { orbit.reset(); lastInteract = performance.now(); wake(); }
 if (resetBtn) resetBtn.addEventListener('click', resetView);
 
@@ -283,14 +292,17 @@ canvas.addEventListener('wheel', (e) => {
   orbit.dollyTo(orbit.goalRadius * Math.exp(e.deltaY * unit * 0.0012));
   lastInteract = performance.now(); wake();
 }, { passive: false });
-motionQuery.addEventListener('change', (e) => { reduceMotion = e.matches; wake(); });
+motionQuery.addEventListener('change', (e) => { reduceMotion = e.matches; syncMotion(); wake(); });
 document.addEventListener('visibilitychange', () => { if (!document.hidden) wake(); });
 
 // ---- camera & fox rig -----------------------------------------------------
 function fitRadius() {
   const aspect = cssW / Math.max(1, cssH);
-  if (aspect >= 1.25) return orbit.radius;
-  return orbit.radius * Math.min(smallScreen.matches ? 1.5 : 1.95, Math.pow(1.25 / aspect, 0.72));
+  const portrait = aspect <= 1;
+  // Back away as the brush swings into profile.
+  const profile = clamp01((-orbit.theta - 1.05) / 0.63);
+  const width = portrait ? 1.08 + 0.31 * profile : 1.47 + 0.51 * profile;
+  return orbit.radius * Math.max(portrait ? 1.17 : 1, width / aspect);
 }
 
 /** @param {number} groundY */
@@ -305,8 +317,12 @@ function placeCamera(groundY) {
   camForward.set([-viewMat[2], -viewMat[6], -viewMat[10]]);
 
   const visibleH = 2 * TAN_HALF_FOV * r;
-  const shiftX = smallScreen.matches ? 0 : (Math.min(cachedRailPx, cssW * 0.45) * 0.5 * visibleH) / Math.max(1, cssH);
-  const shiftY = smallScreen.matches ? visibleH * 0.045 : 0;
+  const aspect = cssW / cssH;
+  const closeUp = clamp01((4.25 - orbit.radius) / 0.85);
+  html.classList.toggle('close-up', closeUp > 0.19);
+  const offset = aspect <= 1 ? -0.072 : 0.106 - closeUp * 0.18;
+  const shiftX = visibleH * aspect * offset;
+  const shiftY = -visibleH * (aspect <= 1 ? 0.085 : 0.045);
   viewMat[12] += shiftX;
   viewMat[13] += shiftY;
 
@@ -402,6 +418,7 @@ function renderScene(sc, t) {
   gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE);
   gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(false);
   gl.useProgram(skyProg.program);
+  gl.uniform3fv(skyProg.u.uSunDir, glowDir);
   gl.uniform3fv(skyProg.u.uCamForward, camForward);
   gl.uniform3fv(skyProg.u.uCamRight, camRight);
   gl.uniform3fv(skyProg.u.uCamUp, camUp);
@@ -435,8 +452,10 @@ function renderScene(sc, t) {
   gl.uniform1i(voxelProg.u.uShadowMap, 0);
 
   gl.uniformMatrix4fv(voxelProg.u.uModel, false, identityMat);
+  gl.uniform1i(voxelProg.u.uSubject, 0);
   drawMesh(sc.ground);
   drawMesh(sc.props);
+  gl.uniform1i(voxelProg.u.uSubject, 1);
   for (const p of sc.fox) { gl.uniformMatrix4fv(voxelProg.u.uModel, false, p.mat); drawMesh(p.mesh); }
 
   // 4. Transparent atmosphere (billboards + GPU particles)
@@ -449,21 +468,7 @@ function renderScene(sc, t) {
   gl.uniform3fv(spriteProg.u.uCamPos, camPos);
   gl.bindVertexArray(emptyVao);
 
-  // 4a. Sun glows (mode 0)
-  gl.uniform1i(spriteProg.u.uMode, 0);
-  gl.uniform3f(spriteProg.u.uCenter, GLOW_DIR[0] * 48, GLOW_DIR[1] * 48, GLOW_DIR[2] * 48);
-  gl.uniform1f(spriteProg.u.uRot, 0);
-  for (const g of SUN_GLOWS) {
-    gl.uniform2f(spriteProg.u.uScale, g.scale, g.scale);
-    gl.uniform4fv(spriteProg.u.uInner, g.inner);
-    gl.uniform4fv(spriteProg.u.uMid, g.mid);
-    gl.uniform4fv(spriteProg.u.uOuter, g.outer);
-    gl.uniform1f(spriteProg.u.uMidStop, g.midStop);
-    gl.uniform1f(spriteProg.u.uOpacity, g.base + Math.sin(t * g.freq + g.phase) * g.amp);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-  }
-
-  // 4b. Light shafts (mode 1)
+  // Light shafts (mode 1)
   gl.uniform1i(spriteProg.u.uMode, 1);
   for (const s of SHAFTS) {
     gl.uniform3f(spriteProg.u.uCenter, s.pos[0], s.pos[1], s.pos[2]);
@@ -473,7 +478,7 @@ function renderScene(sc, t) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
-  // 4c. Ground mist (mode 2, alpha blend)
+  // Ground mist (mode 2, alpha blend)
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.uniform1i(spriteProg.u.uMode, 2);
   gl.uniform2f(spriteProg.u.uScale, 13, 2.6);
@@ -487,7 +492,7 @@ function renderScene(sc, t) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   }
 
-  // 4d. Falling snow (kind 1) & frost sparks (kind 2)
+  // Falling snow (kind 1) & frost sparks (kind 2)
   gl.useProgram(pointsProg.program);
   gl.uniform1f(pointsProg.u.uTime, t);
   gl.uniform1i(pointsProg.u.uKind, 1);
@@ -508,9 +513,9 @@ function renderScene(sc, t) {
 
   // 5. Post-processing grade
   if (grade) {
-    const facing = camForward[0] * GLOW_DIR[0] + camForward[1] * GLOW_DIR[1] + camForward[2] * GLOW_DIR[2];
+    const facing = camForward[0] * glowDir[0] + camForward[1] * glowDir[1] + camForward[2] * glowDir[2];
     if (facing > 0) {
-      const p = vec3Project(GLOW_DIR[0] * 48, GLOW_DIR[1] * 48, GLOW_DIR[2] * 48, vpMat);
+      const p = vec3Project(camPos[0] + glowDir[0] * 48, camPos[1] + glowDir[1] * 48, camPos[2] + glowDir[2] * 48, vpMat);
       grade.setSun(clamp01(p[0] * 0.5 + 0.5), clamp01(p[1] * 0.5 + 0.5));
     } else grade.setSun(0.34, 0.88);
     grade.endSceneAndComposite();
@@ -542,14 +547,21 @@ function animate(now) {
   }
 
   const drift = moving && !pointerInside && now - lastInteract > 3200 && !dragging;
-  orbit.advance(dt, reduceMotion ? 'snap' : drift ? 'drift' : 'settle');
+  orbit.advance(drift ? dt * 0.34 : dt, reduceMotion ? 'snap' : drift ? 'drift' : 'settle');
 
   if (moving || !orbit.isSettled || dirty) {
     dirty = false;
     placeCamera(assets.groundY);
     updateFoxMatrices(assets, tAcc);
     renderScene(assets, tAcc);
-    if (!ready) { ready = true; html.classList.remove('is-warming'); html.classList.add('is-ready'); }
+    if (!ready) {
+      ready = true;
+      html.classList.remove('is-warming');
+      html.classList.add('is-ready');
+      for (const button of [driftBtn, resetBtn, focusBtn]) {
+        if (button instanceof HTMLButtonElement) button.disabled = false;
+      }
+    }
   }
   if (moving || !orbit.isSettled || dragging) rafId = requestAnimationFrame(animate);
 }

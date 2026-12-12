@@ -27,7 +27,8 @@ run the same type and behavior checks as GitHub Actions.
 
 | File | Role |
 | --- | --- |
-| `index.html` | The page: full-bleed canvas, the label rail, the controls, the fallback states |
+| `index.html` | Full-bleed canvas, controls, artwork notes and fallback states |
+| `scene.css` | Responsive composition, title and controls |
 | `tokens.css` | Colour, type, space and motion tokens |
 | `base.css` | Base rules: reset, selection, focus ring, reduced motion |
 | `vendor/fonts/` | The two faces, self-hosted (Boska 500 display, Plex Sans text) |
@@ -54,10 +55,10 @@ run the same type and behavior checks as GitHub Actions.
 ## Controls
 
 Drag to orbit, scroll or pinch to dolly, arrow keys orbit, `+` and `-` dolly,
-double-click (or double-tap) and `Home` recentre. **Pause motion** stops the
+double-click (or double-tap) and `Home` recentre. **Pause** stops the
 drift, the snow, the mist and the fox's acting together, and is announced with
 `aria-pressed`. The drift also stops while the pointer is over the plate or the
-canvas has focus, and resumes 3.2 s after the last interaction.
+canvas has focus, and resumes 3.2 s after the last interaction. The corner icon hides the interface. Press Escape or use the same button to restore it.
 
 `?spin=0` starts paused; `?theta=`, `?phi=`, `?r=` set the start pose (clamped).
 
@@ -68,8 +69,8 @@ canvas has focus, and resumes 3.2 s after the last interaction.
 - **No WebGL / context lost** — a panel replaces the scene with what the piece is,
   why it is missing, and the fix; the controls disable themselves.
 - **Reduced motion** — camera, gestures, snow and mist hold a single composed
-  frame; nothing loops.
-- **No JavaScript** — the same panel, drawn in HTML.
+  frame until Play is selected.
+- **No JavaScript** — an HTML notice explains how to enable the interactive scene.
 
 Nothing is fetched from a third party: the faces are self-hosted, the renderer
 is native WebGL2 with zero runtime dependencies, and every voxel is generated at

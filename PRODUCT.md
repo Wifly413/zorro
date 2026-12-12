@@ -26,7 +26,7 @@ need the piece to be citable, self-contained and legible under its own text.
 ## Constraints (these are product truth, not style choices)
 
 - **No external assets.** No CDN, no stock photography, no model files. Fonts are
-  self-hosted; three.js is vendored; the scene is procedural.
+  self-hosted and the scene uses native WebGL 2.
 - **The artwork is authored, not generated per visitor.** Do not replace the
   fox's rig, palette or voxel construction to solve a layout problem.
 - **One viewport, no document.** The plate is a single composed frame; there is

@@ -6,7 +6,7 @@ const pose = ({ theta, phi, radius }) => [theta, phi, radius];
 
 test('URL options default and clamp the initial pose', () => {
   const defaults = new Orbit('');
-  assert.deepEqual(pose(defaults), [-1.05, 1.38, 4.4]);
+  assert.deepEqual(pose(defaults), [-1.05, 1.49, 4.4]);
   assert.equal(defaults.startsMoving, true);
 
   const invalid = new Orbit('?theta=NaN&phi=&r=1e309&spin=bogus');

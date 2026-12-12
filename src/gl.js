@@ -160,7 +160,8 @@ uniform mat4 uLightVP, uModel;
 void main() { gl_Position = uLightVP * (uModel * vec4(aPos, 1.0)); }`;
 
 export const SHADOW_FS = `#version 300 es
-precision mediump float;
+precision highp float;
+precision highp int;
 void main() {}`;
 
 export const VOXEL_VS = `#version 300 es
@@ -187,7 +188,7 @@ in vec4 vShadowCoord;
 uniform vec3 uCamPos, uCamFillDir;
 uniform vec2 uShadowTexel;
 uniform sampler2DShadow uShadowMap;
-uniform int uToneMap;
+uniform int uToneMap, uSubject;
 out vec4 fragColor;
 
 const float INV_PI = 0.31830988618;
@@ -202,8 +203,6 @@ const vec3 BOUNCE_COL  = vec3(1.000000, 0.571125, 0.323143) * 0.95;
 const vec3 CAM_COL     = vec3(1.000000, 0.672443, 0.456411) * 0.50;
 const vec3 RIM_DIR     = normalize(vec3(-7.0, 3.2, -6.0));
 const vec3 RIM_COL     = vec3(0.254152, 0.391573, 1.000000) * 0.70;
-const vec3 FOG_COL     = vec3(0.539479, 0.376262, 0.381326);
-const float FOG_D2     = 0.054 * 0.054;
 
 float sampleShadow(vec4 sc) {
   vec3 p = sc.xyz / sc.w * 0.5 + 0.5;
@@ -233,7 +232,20 @@ void main() {
   irr += max(dot(n, RIM_DIR), 0.0) * RIM_COL;
 
   vec3 dv = vWorldPos - uCamPos;
-  vec3 col = mix(vColor * irr * INV_PI, FOG_COL, clamp(1.0 - exp(-FOG_D2 * dot(dv, dv)), 0.0, 1.0));
+  vec3 col = vColor * irr * INV_PI;
+  if (uSubject == 1) {
+    // Broad portrait fill and a grazing amber edge on the raised fur.
+    float edge = pow(1.0 - abs(dot(n, normalize(dv))), 3.0);
+    col += vColor * (vec3(0.65, 0.34, 0.18) + edge * vec3(0.95, 0.47, 0.21));
+  } else {
+    float depth = max(0.0, length(dv) - length(uCamPos) + 0.6);
+    float haze = 1.0 - exp(-0.012 * depth * depth);
+    float glow = pow(max(dot(normalize(dv), normalize(vec3(-0.76, 0.14, 0.65))), 0.0), 14.0);
+    vec3 mist = mix(vec3(0.115, 0.205, 0.35), vec3(0.92, 0.39, 0.18), glow);
+    col = mix(col * vec3(0.68, 0.84, 1.06), mist, haze);
+    vec2 underbody = vec2(vWorldPos.x, (vWorldPos.z + 0.22*vWorldPos.x)*2.8);
+    col *= 1.0 - 0.42*exp(-dot(underbody,underbody)*1.8);
+  }
   fragColor = vec4(uToneMap == 1 ? acesSRGB(col) : col, 1.0);
 }`;
 
@@ -249,33 +261,30 @@ void main() {
 export const SKY_FS = `#version 300 es
 precision highp float;
 in vec2 vNdc;
-uniform vec3 uCamForward, uCamRight, uCamUp;
+uniform vec3 uSunDir, uCamForward, uCamRight, uCamUp;
 uniform vec2 uFovAspect;
 uniform int uToneMap;
 out vec4 fragColor;
 
-const vec3 SUN_DIR = normalize(vec3(-0.20, 0.40, 0.89));
-const vec3 WARM = vec3(1.0, 0.479320, 0.184475);
-
-vec3 skyStop(float y) {
-  const float ys[10] = float[10](-1.00, -0.06, 0.00, 0.05, 0.12, 0.24, 0.42, 0.64, 0.84, 1.00);
-  const vec3 cs[10] = vec3[10](
-    vec3(0.021219, 0.030713, 0.080220), vec3(0.107023, 0.082283, 0.171441),
-    vec3(0.693872, 0.226966, 0.102242), vec3(0.913099, 0.450786, 0.152926),
-    vec3(0.745404, 0.254152, 0.201556), vec3(0.323143, 0.152926, 0.309469),
-    vec3(0.070360, 0.090842, 0.278894), vec3(0.019382, 0.035601, 0.165132),
-    vec3(0.007499, 0.012983, 0.072272), vec3(0.003035, 0.005605, 0.029557)
-  );
-  for (int i = 0; i < 9; i++) {
-    if (y <= ys[i + 1]) return mix(cs[i], cs[i + 1], clamp((y - ys[i]) / (ys[i + 1] - ys[i]), 0.0, 1.0));
-  }
-  return cs[9];
-}
-
 void main() {
   vec3 dir = normalize(uCamForward + uCamRight * (vNdc.x * uFovAspect.x) + uCamUp * (vNdc.y * uFovAspect.y));
-  float d = max(0.0, dot(dir, SUN_DIR));
-  vec3 col = mix(skyStop(dir.y), WARM, pow(d, 80.0) * 0.85 + pow(d, 12.0) * 0.32 + pow(d, 3.0) * 0.14);
+  float az = atan(-dir.x, dir.z);
+  float x = floor(az * 470.0) / 470.0;
+  float y = dir.y;
+  float sun = distance(dir, uSunDir);
+  float warmth = exp(-sun * 3.7);
+  vec3 col = mix(vec3(0.99,0.42,0.21), vec3(0.064,0.105,0.27), smoothstep(0.02,0.30,y));
+  col += vec3(0.65,0.31,0.095) * warmth;
+  col += vec3(0.65,0.34,0.16)*exp(-sun*14.0);
+  float disc = min(0.050, uFovAspect.x * 0.205);
+  col = mix(col, vec3(1.0,0.92,0.58), 1.0-smoothstep(disc,disc+0.0015,sun));
+  // Stepped distant ridges, with a second layer of tiny spruce silhouettes.
+  float ridge = (uFovAspect.x < 0.35 ? 0.013 : 0.077) + 0.037*sin(x*18.0) + 0.013*sin(x*49.0) + 0.005*sin(x*147.0);
+  if (y < ridge) col = mix(vec3(0.18,0.19,0.37), vec3(1.0,0.46,0.24), warmth);
+  float tree = fract(sin(floor(x*105.0)*43.7)*4375.5);
+  float hill = (uFovAspect.x < 0.35 ? -0.03 : 0.023) + 0.028*sin(x*13.0+1.5) + 0.01*cos(x*36.0);
+  hill += (0.009+0.026*tree)*(1.0-abs(fract(x*105.0)*2.0-1.0));
+  if (y < hill) col = mix(vec3(0.057,0.105,0.21), vec3(0.84,0.30,0.18), warmth);
   if (uToneMap == 1) col = mix(1.055 * pow(max(col, 0.0), vec3(1.0 / 2.4)) - 0.055, col * 12.92, step(col, vec3(0.0031308)));
   fragColor = vec4(col, 1.0);
 }`;
@@ -305,11 +314,12 @@ void main() {
     p = vec3(aPos.x * c + aPos.z * s, aPos.y, -aPos.x * s + aPos.z * c);
   }
   gl_Position = uVP * vec4(p, 1.0);
-  gl_PointSize = uSize;
+  gl_PointSize = uSize * (uKind == 1 ? clamp(7.0 / max(gl_Position.w, 0.1), 0.65, 4.5) : 1.0);
 }`;
 
 export const POINTS_FS = `#version 300 es
-precision mediump float;
+precision highp float;
+precision highp int;
 in float vFog;
 uniform int uKind;
 uniform float uOpacity;
@@ -328,7 +338,7 @@ void main() {
   fragColor = vec4(col, a * uOpacity);
 }`;
 
-// Unified procedural billboards: uMode 0 = sun glow, 1 = light shaft, 2 = ground mist
+// Unified procedural billboards: uMode 1 = light shaft, 2 = ground mist
 export const SPRITE_VS = `#version 300 es
 uniform mat4 uVP;
 uniform vec3 uCamRight, uCamUp, uCamPos, uCenter;
@@ -353,7 +363,8 @@ void main() {
 }`;
 
 export const SPRITE_FS = `#version 300 es
-precision mediump float;
+precision highp float;
+precision highp int;
 in vec2 vUv;
 uniform int uMode;
 uniform vec4 uInner, uMid, uOuter;
@@ -372,6 +383,6 @@ void main() {
   float r = length(vUv - 0.5) * 2.0;
   if (r > 1.0) discard;
   vec4 g = (r < uMidStop) ? mix(uInner, uMid, r / uMidStop) : mix(uMid, uOuter, (r - uMidStop) / (1.0 - uMidStop));
-  if (uMode == 2) g.rgb *= vec3(0.806952, 0.854993, 0.964686);
+  g.rgb *= vec3(0.806952, 0.854993, 0.964686);
   fragColor = vec4(g.rgb, g.a * uOpacity);
 }`;

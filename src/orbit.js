@@ -1,5 +1,5 @@
 const THETA = { min: -1.85, max: -0.75, start: -1.05 };
-const PHI = { min: 0.62, max: 1.52, start: 1.38 };
+const PHI = { min: 0.62, max: 1.52, start: 1.49 };
 const RADIUS = { min: 3.4, max: 8.2, start: 4.4 };
 
 /** @param {string | null} value @param {number} fallback */
